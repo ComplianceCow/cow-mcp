@@ -1,9 +1,13 @@
+import asyncio
 import base64
 import json
 import re
 import secrets
 import string
+from http import HTTPStatus
 from typing import Any, Dict, List, Optional, Tuple, Union
+
+from uuid import UUID
 
 from fastmcp import Context
 from constants import constants
@@ -384,6 +388,329 @@ async def create_asset_api(asset_name: str, appScopeId: str | None = "", ctx: Op
     resp = await utils.make_API_call_to_CCow_and_get_response(url, "POST", payload, ctx=ctx)
     logger.info(f"create_asset_api response:\n{json.dumps(resp, indent=2) if isinstance(resp, (dict, list)) else resp}")
     return resp
+
+
+def find_scope_item(response, item_id: str) -> dict | None:
+    if not isinstance(response, dict) or not isinstance(response.get("items"), list):
+        raise ValueError(f"The lookup for {item_id} returned an invalid response. Retry the lookup.")
+    for item in response["items"]:
+        if isinstance(item, dict) and item.get("id") == item_id:
+            return item
+    return None
+
+
+async def get_application_scope(scope_id: str, ctx: Context | None) -> dict:
+    logger.debug("Looking up application scope %s", scope_id)
+    output = await utils.make_GET_API_call_to_CCow(
+        constants.URL_CONFIGURATION, ctx=ctx, query_params={"id": scope_id},
+    )
+    if isinstance(output, dict) and output.get("statusCode") == HTTPStatus.NOT_FOUND:
+        raise LookupError(f"Application scope {scope_id} was not found in this tenant. Check the scope ID and your access.")
+    if utils.handle_error_response(output, "get_application_scope"):
+        raise ValueError(f"Could not load application scope {scope_id}. Check your access or try again.")
+    scope = find_scope_item(output, scope_id)
+    if scope is None:
+        raise LookupError(f"Application scope {scope_id} was not found in this tenant. Check the scope ID and your access.")
+    return scope
+
+
+def get_scope_application_ids(scope: dict) -> list[str]:
+    value = scope.get("credentialRef")
+    if value is None:
+        return []
+    if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
+        raise ValueError("The platform returned an invalid application list. Check the scope in the platform before continuing.")
+    return value
+
+
+async def get_assessment_default_scope(assessment_id: str, ctx: Context | None) -> dict:
+    try:
+        assessment_id = str(UUID(assessment_id))
+    except (ValueError, TypeError, AttributeError):
+        return {"success": False, "status": "invalid_request", "error": "Provide a valid assessment ID from the assessment list."}
+    logger.debug("Looking up the default application scope for assessment %s", assessment_id)
+    plan = await utils.make_GET_API_call_to_CCow(f"{constants.URL_PLANS}/{assessment_id}", ctx=ctx)
+    if not isinstance(plan, dict) or plan.get("id") != assessment_id:
+        status_code = plan.get("statusCode") if isinstance(plan, dict) else None
+        logger.warning("Assessment lookup failed: assessment_id=%s status_code=%s", assessment_id, status_code)
+        message = f"Could not look up assessment {assessment_id}. Check your access or try again."
+        if status_code == HTTPStatus.NOT_FOUND:
+            message = f"No assessment exists with ID {assessment_id}."
+        return {
+            "success": False,
+            "status": "lookup_failed",
+            "assessment_id": assessment_id,
+            "error": message,
+        }
+    scope_id = plan.get("configId")
+    if scope_id in (None, ""):
+        logger.debug("Assessment %s has no default application scope", assessment_id)
+        return {
+            "success": True,
+            "status": "unbound",
+            "assessment_id": assessment_id,
+            "scope_id": None,
+            "application_ids": [],
+        }
+    try:
+        scope_id = str(UUID(scope_id))
+        scope = await get_application_scope(scope_id, ctx)
+        application_ids = get_scope_application_ids(scope)
+    except LookupError as error:
+        logger.warning("Default scope lookup found no match: assessment_id=%s scope_id=%s", assessment_id, scope_id)
+        return {
+            "success": False,
+            "status": "stale_scope",
+            "error": str(error),
+            "assessment_id": assessment_id,
+            "scope_id": scope_id,
+        }
+    except (ValueError, TypeError, AttributeError) as error:
+        logger.warning("Default scope lookup failed: assessment_id=%s scope_id=%s error=%s", assessment_id, scope_id, error)
+        return {
+            "success": False,
+            "status": "lookup_failed",
+            "error": str(error),
+            "assessment_id": assessment_id,
+        }
+    logger.debug(
+        "Found default scope: assessment_id=%s scope_id=%s application_count=%s",
+        assessment_id, scope_id, len(application_ids),
+    )
+    return {
+        "success": True,
+        "status": "bound",
+        "assessment_id": assessment_id,
+        "scope_id": scope_id,
+        "scope_name": scope.get("name"),
+        "application_ids": application_ids,
+    }
+
+
+async def reconcile_assessment_scope_binding(
+    assessment_id: str,
+    scope_id: str,
+    apply: bool,
+    ctx: Context | None,
+) -> dict:
+    try:
+        scope_id = str(UUID(scope_id))
+    except (ValueError, TypeError, AttributeError):
+        return {
+            "success": False,
+            "status": "invalid_request",
+            "error": "Provide a valid application scope ID from the scope list.",
+        }
+
+    binding = await get_assessment_default_scope(assessment_id, ctx)
+    if not binding["success"] and binding["status"] != "stale_scope":
+        return binding
+    if binding["success"] and binding["scope_id"] == scope_id:
+        return binding
+
+    assessment_id = binding["assessment_id"]
+    current_scope_id = binding["scope_id"]
+    if not apply:
+        return {
+            "success": False,
+            "status": "binding_required",
+            "error": (
+                f"The saved default scope is {current_scope_id or 'unset'}. "
+                f"The requested scope is {scope_id}. Set apply=True to save the change."
+            ),
+            "assessment_id": assessment_id,
+            "scope_id": current_scope_id,
+            "expected_scope_id": scope_id,
+        }
+
+    try:
+        await get_application_scope(scope_id, ctx)
+    except (LookupError, ValueError) as error:
+        return {
+            "success": False,
+            "status": "scope_lookup_failed",
+            "error": str(error),
+            "assessment_id": assessment_id,
+            "scope_id": scope_id,
+        }
+
+    logger.info(
+        "Changing default application scope: assessment_id=%s current_scope_id=%s scope_id=%s",
+        assessment_id, current_scope_id, scope_id,
+    )
+    patch = [{"op": "add", "path": "/configId", "value": scope_id}]
+    output = await utils.make_API_call_to_CCow_and_get_response(
+        f"{constants.URL_PLANS}/{assessment_id}", "PATCH", patch, ctx=ctx,
+    )
+    if isinstance(output, dict) and utils.handle_error_response(output, "reconcile_assessment_scope_binding"):
+        logger.warning(
+            "Default scope PATCH failed: assessment_id=%s scope_id=%s status_code=%s",
+            assessment_id, scope_id, output.get("statusCode"),
+        )
+        return {
+            "success": False,
+            "status": "binding_update_failed",
+            "error": f"Could not set application scope {scope_id} as the default for assessment {assessment_id}.",
+            "assessment_id": assessment_id,
+            "scope_id": scope_id,
+        }
+
+    saved_binding = await get_assessment_default_scope(assessment_id, ctx)
+    if not saved_binding["success"] or saved_binding["scope_id"] != scope_id:
+        logger.warning(
+            "Default scope change unverified: assessment_id=%s expected_scope_id=%s saved_scope_id=%s",
+            assessment_id, scope_id, saved_binding.get("scope_id"),
+        )
+        return {
+            "success": False,
+            "status": "binding_update_unverified",
+            "error": f"Could not verify application scope {scope_id} as the saved default. Check the assessment before retrying.",
+            "assessment_id": assessment_id,
+            "scope_id": saved_binding.get("scope_id"),
+            "expected_scope_id": scope_id,
+        }
+
+    logger.info("Default application scope verified: assessment_id=%s scope_id=%s", assessment_id, scope_id)
+    saved_binding["binding_updated"] = True
+    return saved_binding
+
+
+async def update_application_scope_applications(
+    scope_id: str,
+    add_application_ids: list[str] | None,
+    remove_application_ids: list[str] | None,
+    apply: bool,
+    ctx: Context | None,
+) -> dict:
+    try:
+        scope_id = str(UUID(scope_id))
+        additions = [str(UUID(application_id)) for application_id in add_application_ids or []]
+        removals = {str(UUID(application_id)) for application_id in remove_application_ids or []}
+    except (ValueError, TypeError, AttributeError):
+        return {
+            "success": False,
+            "status": "invalid_request",
+            "error": "Use the scope ID from the application scope list and application IDs from the application list.",
+        }
+    if removals.intersection(additions):
+        return {
+            "success": False,
+            "status": "invalid_request",
+            "error": "An application ID cannot be both added and removed.",
+        }
+
+    try:
+        scope = await get_application_scope(scope_id, ctx)
+        current_ids = get_scope_application_ids(scope)
+    except LookupError as error:
+        return {
+            "success": False,
+            "status": "scope_not_found",
+            "error": str(error),
+            "scope_id": scope_id,
+        }
+    except (ValueError, TypeError) as error:
+        return {
+            "success": False,
+            "status": "lookup_failed",
+            "error": str(error),
+            "scope_id": scope_id,
+        }
+
+    requested_ids = dict.fromkeys(current_ids + additions)
+    desired_ids = [application_id for application_id in requested_ids if application_id not in removals]
+    added_ids = [application_id for application_id in desired_ids if application_id not in current_ids]
+    removed_ids = [application_id for application_id in dict.fromkeys(current_ids) if application_id in removals]
+    result = {
+        "scope_id": scope_id,
+        "scope_name": scope.get("name"),
+        "application_ids": desired_ids,
+        "added_application_ids": added_ids,
+        "removed_application_ids": removed_ids,
+    }
+    if current_ids == desired_ids:
+        logger.debug("Applications already match the request: scope_id=%s application_count=%s", scope_id, len(current_ids))
+        return {"success": True, "status": "unchanged", "verified": True, **result}
+
+    lookups = [
+        utils.make_GET_API_call_to_CCow(
+            constants.URL_CREATE_APPLICATION, ctx=ctx, query_params={"id": application_id},
+        )
+        for application_id in added_ids
+    ]
+    try:
+        applications = await asyncio.gather(*lookups)
+        for application_id, response in zip(added_ids, applications):
+            if find_scope_item(response, application_id) is None:
+                return {
+                    "success": False,
+                    "status": "application_not_found",
+                    "error": f"Application {application_id} was not found in this tenant. Check the application ID and your access.",
+                }
+    except (ValueError, TypeError) as error:
+        return {
+            "success": False,
+            "status": "lookup_failed",
+            "error": str(error),
+            "scope_id": scope_id,
+        }
+
+    if not apply:
+        logger.debug("Previewed scope update: scope_id=%s additions=%s removals=%s", scope_id, len(added_ids), len(removed_ids))
+        return {"success": True, "status": "preview", **result}
+
+    logger.info(
+        "Updating application scope: scope_id=%s current_count=%s additions=%s removals=%s",
+        scope_id, len(current_ids), len(added_ids), len(removed_ids),
+    )
+    patch = [{"op": "replace", "path": "/credentialRef", "value": desired_ids}]
+    output = await utils.make_API_call_to_CCow_and_get_response(
+        f"{constants.URL_CONFIGURATION}/{scope_id}", "PATCH", patch, ctx=ctx,
+    )
+    if isinstance(output, dict) and output.get("statusCode"):
+        status_code = output["statusCode"]
+        logger.warning("Application scope PATCH failed: scope_id=%s status_code=%s", scope_id, status_code)
+        if status_code in (HTTPStatus.CONFLICT, HTTPStatus.PRECONDITION_FAILED):
+            return {
+                "success": False,
+                "status": "conflict",
+                "error": "The applications in the scope changed. Preview the current scope before retrying.",
+            }
+        return {
+            "success": False,
+            "status": "update_failed",
+            "error": f"Could not update application scope {scope_id}. Check write access and the requested applications.",
+        }
+
+    if not isinstance(output, dict):
+        logger.warning("Application scope PATCH returned no result: scope_id=%s. Checking saved applications.", scope_id)
+    try:
+        saved_scope = await get_application_scope(scope_id, ctx)
+        saved_ids = get_scope_application_ids(saved_scope)
+    except (LookupError, ValueError, TypeError) as error:
+        logger.warning("Application scope read-back failed: scope_id=%s error=%s", scope_id, error)
+        return {
+            "success": False,
+            "status": "unverified",
+            "error": f"Could not verify application scope {scope_id} after the update. Check the saved application list before retrying. {error}",
+            "scope_id": scope_id,
+        }
+
+    if len(saved_ids) != len(desired_ids) or set(saved_ids) != set(desired_ids):
+        logger.warning(
+            "Saved scope applications differ from the request: scope_id=%s expected_count=%s saved_count=%s",
+            scope_id, len(desired_ids), len(saved_ids),
+        )
+        return {
+            "success": False,
+            "status": "unverified",
+            "error": "The saved applications differ from the requested applications. Inspect it before retrying.",
+            "scope_id": scope_id,
+            "application_ids": saved_ids,
+        }
+    logger.info("Application scope update verified: scope_id=%s application_count=%s", scope_id, len(saved_ids))
+    result["application_ids"] = saved_ids
+    return {"success": True, "status": "updated", "verified": True, **result}
 
 
 async def get_plan_controls_api(

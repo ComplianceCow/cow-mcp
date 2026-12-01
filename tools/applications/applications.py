@@ -1,7 +1,7 @@
 import json
 import traceback
 
-from utils import utils
+from utils import assistant as assistant_utils, utils
 from utils.debug import logger
 from mcpconfig.config import mcp
 
@@ -1435,16 +1435,16 @@ async def list_application_scopes(name: str | None = None,id: str | None = None,
     """
     Retrieve existing ComplianceCow application scopes.
 
-    Required fields (at least one):
+    Optional filters. Omit both to list application scopes.
     • name: Application scope name
     • id: Application scope ID
     """
     try:
         logger.info("list_application_scope")
-        if not name and not id:
-            return {
-                "error": "Either 'name' or 'id' must be provided."
-            }
+        # if not name and not id:
+        #     return {
+        #         "error": "Either 'name' or 'id' must be provided."
+        #     }
 
         query_params = {}
         if name:
@@ -1454,9 +1454,7 @@ async def list_application_scopes(name: str | None = None,id: str | None = None,
 
         logger.debug("query params : %s", json.dumps(query_params))
         output = await utils.make_GET_API_call_to_CCow(
-            constants.URL_APPLICATION_SCOPE,
-            ctx=ctx,
-            query_params=query_params,
+            constants.URL_APPLICATION_SCOPE, ctx=ctx, query_params=query_params,
         )
 
         logger.debug("output : %s", json.dumps(output))
@@ -1490,12 +1488,59 @@ async def list_application_scopes(name: str | None = None,id: str | None = None,
         }
 
 
+@mcp.tool(annotations=utils.tool_annotations("Update Application Scope Applications", read_only=False))
+async def update_application_scope_applications(
+    scope_id: str,
+    add_application_ids: list[str] | None = None,
+    remove_application_ids: list[str] | None = None,
+    apply: bool = False,
+    ctx: Context | None = None,
+) -> dict:
+    """
+    Add or remove applications in an existing Application Scope.
+
+    Args:
+        - scope_id (str): Scope ID returned by list_application_scopes.
+        - add_application_ids (list[str]): Application IDs to add.
+        - remove_application_ids (list[str]): Application IDs to remove from the scope.
+        - apply (bool): Save the changes when True. Defaults to preview.
+
+    Returns:
+        The proposed or verified application list and the IDs added or removed.
+    """
+    try:
+        logger.info("update_application_scope_applications: scope_id=%s", scope_id)
+        output = await assistant_utils.update_application_scope_applications(
+            scope_id,
+            add_application_ids,
+            remove_application_ids,
+            apply=apply,
+            ctx=ctx,
+        )
+
+        error = utils.build_structured_error(output, "applications:update_application_scope_applications")
+        if error:
+            logger.error("update_application_scope_applications error: %s", error)
+            return {**output, "success": False, "error": error}
+
+        return output
+    except Exception:
+        logger.error(traceback.format_exc())
+        return {
+            "success": False,
+            "error": utils.build_structured_error(
+                f"Could not update applications in scope {scope_id}. Check the saved application list before retrying.",
+                "applications:update_application_scope_applications",
+            ),
+        }
+
+
 @mcp.tool()
 async def list_applications(application_name: str | None = None,application_version: str | None = None,id: str | None = None,validated_only: bool | None = None,ctx: Context | None = None) -> dict:
     """
     Retrieve existing ComplianceCow applications.
 
-    Required fields (at least one):
+    Optional filters. Omit both to list applications.
     • id: Application ID (to fetch a specific application)
     • application_name: Application type name (with optional application_version)
 
@@ -1503,14 +1548,12 @@ async def list_applications(application_name: str | None = None,application_vers
     PURPOSE
     -------------------------------------------------------------------------
 
-    This tool retrieves existing ComplianceCow applications that match the
-    selected application type.
+    List existing applications, look up one by ID, or filter by application type.
 
     Its primary purpose is to avoid creating duplicate applications by
     identifying existing applications that can be reused.
 
-    This tool automatically determines the appropriate application type tag
-    from the selected application configuration.
+    When filtering by type, the tool reads the application type tag from the selected configuration.
 
     Users should never be asked to provide an application type tag.
 
@@ -1524,12 +1567,12 @@ async def list_applications(application_name: str | None = None,application_vers
     WHEN TO CALL
     -------------------------------------------------------------------------
 
-    Call this tool only after a single application type has been selected.
+    Pass application_name when looking up applications of a selected type.
 
     Always invoke this tool before create_application().
 
     -------------------------------------------------------------------------
-    WORKFLOW
+    WORKFLOW FOR APPLICATION TYPE LOOKUPS
     -------------------------------------------------------------------------
 
     1. Retrieve the selected application configuration using the supplied
@@ -1670,7 +1713,7 @@ async def list_applications(application_name: str | None = None,application_vers
 
         meta.labels.appType
 
-    when querying existing applications.
+    when filtering applications by type.
 
     Recommend reuse whenever a suitable validated application already
     exists.
@@ -1704,15 +1747,16 @@ async def list_applications(application_name: str | None = None,application_vers
 
     try:
         logger.info("list_applications")
-        if not id and not application_name:
-            return {
-                "error": "Either 'application_name' or 'id' must be provided."
-            }
+        # if not id and not application_name:
+        #     return {
+        #         "error": "Either 'application_name' or 'id' must be provided."
+        #     }
+        query_params = {}
         if id:
             query_params = {
                 "id": id,
             }
-        else:
+        elif application_name:
             application_output = await utils.make_GET_API_call_to_CCow(
                 constants.URL_APPLICATION_CONFIGS,
                 ctx=ctx,
@@ -1749,9 +1793,7 @@ async def list_applications(application_name: str | None = None,application_vers
             }
 
         output = await utils.make_GET_API_call_to_CCow(
-            constants.URL_CREATE_APPLICATION,
-            ctx=ctx,
-            query_params=query_params,
+            constants.URL_CREATE_APPLICATION, ctx=ctx, query_params=query_params,
         )
 
         logger.debug("output : %s", json.dumps(output))
