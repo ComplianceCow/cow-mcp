@@ -10419,6 +10419,104 @@ if constants.ENABLE_CCOW_API_TOOLS:
             }
 
 
+    @mcp.tool(annotations=utils.tool_annotations("Get Assessment Default Scope", read_only=True))
+    async def get_assessment_default_scope(
+        assessment_id: str, ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """
+        Get the default Application Scope saved on an assessment.
+
+        Args:
+            - assessment_id (str): Assessment plan UUID.
+
+        Returns:
+            The saved scope ID, name, and application IDs, or the binding status if unavailable.
+        """
+        try:
+            logger.info("get_assessment_default_scope: assessment_id=%s", assessment_id)
+            output = await assistant_utils.get_assessment_default_scope(assessment_id, ctx)
+
+            error = utils.build_structured_error(output, "rules:get_assessment_default_scope")
+            if error:
+                logger.error("get_assessment_default_scope error: %s", error)
+                return {**output, "success": False, "error": error}
+
+            return output
+        except Exception:
+            logger.error(traceback.format_exc())
+            return {
+                "success": False,
+                "error": utils.build_structured_error(
+                    f"Could not read the default application scope for assessment {assessment_id}.",
+                    "rules:get_assessment_default_scope",
+                ),
+            }
+
+
+    @mcp.tool(annotations=utils.tool_annotations("Reconcile Assessment Scope", read_only=False))
+    async def reconcile_assessment_scope(
+        assessment_id: str,
+        scope_id: str,
+        add_application_ids: list[str] | None = None,
+        remove_application_ids: list[str] | None = None,
+        apply: bool = False,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """
+        Check or set the default Application Scope on an existing assessment.
+
+        To check the default, pass assessment_id and scope_id with apply=False.
+        If the IDs differ, binding_required reports the saved scope_id and the requested expected_scope_id.
+        To set the default, pass the same IDs with apply=True after the user approves the change.
+        The tool verifies the saved scope before reporting success.
+
+        Args:
+            - assessment_id (str): ID of the assessment to check or update.
+            - scope_id (str): ID of the existing scope you want the assessment to use.
+            - apply (bool): Keep False to check. Set True to save an approved change.
+            - add_application_ids (list[str]): Optional IDs to add to the selected scope.
+            - remove_application_ids (list[str]): Optional IDs to remove from the selected scope.
+
+        Leave both application lists empty when the user only wants to set the default.
+        """
+        try:
+            logger.info("reconcile_assessment_scope: assessment_id=%s", assessment_id)
+            binding = await assistant_utils.reconcile_assessment_scope_binding(
+                assessment_id, scope_id, apply=apply, ctx=ctx,
+            )
+            output = binding
+            if binding["success"] and (add_application_ids or remove_application_ids):
+                output = await assistant_utils.update_application_scope_applications(
+                    binding["scope_id"],
+                    add_application_ids,
+                    remove_application_ids,
+                    apply=apply,
+                    ctx=ctx,
+                )
+                output["assessment_id"] = binding["assessment_id"]
+                if binding.get("binding_updated"):
+                    output["binding_updated"] = True
+                    output["scope_id"] = binding["scope_id"]
+            elif binding["success"]:
+                output["verified"] = True
+
+            error = utils.build_structured_error(output, "rules:reconcile_assessment_scope")
+            if error:
+                logger.error("reconcile_assessment_scope error: %s", error)
+                return {**output, "success": False, "error": error}
+
+            return output
+        except Exception:
+            logger.error(traceback.format_exc())
+            return {
+                "success": False,
+                "error": utils.build_structured_error(
+                    f"Could not reconcile the application scope for assessment {assessment_id}. Check the binding and saved applications before retrying.",
+                    "rules:reconcile_assessment_scope",
+                ),
+            }
+
+
     @mcp.tool()
     async def check_assessment_readiness(
         assessment_id: str,

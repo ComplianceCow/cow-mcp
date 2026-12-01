@@ -1669,7 +1669,7 @@ async def get_assessment_run_controls(ctx: Context, assessment_run_id: str,size:
 
 
 @mcp.tool(annotations=utils.tool_annotations("List Action Blueprints", read_only = True))
-async def list_action_blueprints(name : str = None, ctx: Context | None = None) -> list | str:
+async def list_action_blueprints(name : str = None, ctx: Context | None = None) -> list | dict | str:
     """
     Lists the available action blueprints that can be used to create action in the system. Returns predefined action specification, deployment, bindings that are not yet instantiated as actions.
    
