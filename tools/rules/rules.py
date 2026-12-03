@@ -30,7 +30,65 @@ import json
 from mcptypes.rule_type import CVEEntryVO
 
 from mcptypes import assessment_config_tool_types as assessment_vo
+from pydantic import BaseModel, Field
 
+
+class EvidenceLinkRef(BaseModel):
+    control: str = Field(
+        ...,
+        description=(
+            "Control displayable exactly as shown in the assessment, passed as a string "
+            "(e.g. '2.1', '1.10'). Never pass a number: 1.10 would become 1.1."
+        ),
+    )
+    evidence: str = Field(..., description="Evidence (check) name, e.g. 'GitlabMergeRequestList'.")
+    column: str = Field(..., description="Column in that evidence used for the link, e.g. 'MergeRequestID'.")
+
+
+class EvidenceRecordLink(BaseModel):
+    source: EvidenceLinkRef
+    target: EvidenceLinkRef
+    sequence: int | None = Field(None, description="Link order. Omit to number links 1, 2, 3... in list order.")
+    tag: str = Field("linked_records", description="Link tag.")
+    execution_point: str = Field("postprocess", description="When the link is applied.")
+
+
+_EVIDENCE_LINK_PLAIN_VALUE = re.compile(r"^[A-Za-z0-9_.\-]+$")
+
+
+def _evidence_link_scalar(value: Any) -> str:
+    """Write simple values unquoted (as the platform expects), anything else double-quoted
+    so special characters cannot break the YAML."""
+    text = str(value)
+    return text if _EVIDENCE_LINK_PLAIN_VALUE.match(text) else json.dumps(text)
+
+
+def build_evidence_link_yaml(links: list[EvidenceRecordLink], name: str, description: str) -> str:
+    """Build the evidenceRecordLink YAML body for update-evidence-link-config."""
+    lines = [
+        "apiVersion: action.compliancecow.live/v1alpha1",
+        "kind: evidenceRecordLink",
+        "metadata:",
+        f"  name: {_evidence_link_scalar(name)}",
+        f"  description: {_evidence_link_scalar(description)}",
+        "spec:",
+        "  evidenceLinkInfo:",
+    ]
+    for index, link in enumerate(links, start=1):
+        lines += [
+            f"  - tag: {_evidence_link_scalar(link.tag)}",
+            f"    sequence: {link.sequence if link.sequence is not None else index}",
+            f"    executionPoint: {_evidence_link_scalar(link.execution_point)}",
+            "    linkInfo:",
+        ]
+        for side, ref in (("source", link.source), ("target", link.target)):
+            lines += [
+                f"      {side}:",
+                f"        control: {_evidence_link_scalar(ref.control)}",
+                f"        evidence: {_evidence_link_scalar(ref.evidence)}",
+                f"        column: {_evidence_link_scalar(ref.column)}",
+            ]
+    return "\n".join(lines) + "\n"
 
 # Phase 1: Lightweight task summary resource
 
@@ -7536,7 +7594,6 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
         3. Handle app type selection:
             - If only one valid appType: Use automatically
             - If multiple valid appTypes: Ask user to choose primary application
-            - If no valid appTypes (all were nocredapp): Use 'generic' as default
         4. Set primary app type for appType, annotateType, and app fields (single value arrays)
 
         STEP 2 - RULE STRUCTURE WITH TASK ALIASES (Preserved):
@@ -8868,7 +8925,6 @@ else:
         3. Handle app type selection:
             - If only one valid appType: Use automatically
             - If multiple valid appTypes: Ask user to choose primary application
-            - If no valid appTypes (all were nocredapp): Use 'generic' as default
         4. Set primary app type for appType, annotateType, and app fields (single value arrays)
 
         STEP 2 - RULE STRUCTURE WITH TASK ALIASES (Preserved):
@@ -10674,3 +10730,162 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 'success': False,
                 'error': 'Unable to read the input file. Please retry or contact support.',
             }
+
+    @mcp.tool(annotations=utils.tool_annotations("Update Evidence Record Links", read_only=False))
+    async def update_evidence_record_links(
+        assessment_id: str,
+        links: list[EvidenceRecordLink],
+        config_name: str = "EvidenceRecordLink",
+        description: str = "",
+        confirm: bool = False,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """
+        Link evidence records between controls of an assessment.
+
+        PURPOSE:
+        Each link connects a column in a SOURCE control's evidence to a column in a
+        TARGET control's evidence (e.g. MergeRequestID in GitlabMergeRequestList on
+        control 2.1 → ResourceID in GitLabPipelineJobsReport on control 1.3), so related
+        records can be traced across controls after the assessment runs.
+
+        ⚠️ REPLACES THE WHOLE CONFIGURATION:
+        The platform stores one link configuration per assessment. Every call replaces it,
+        so `links` MUST contain every link that should exist afterwards, not only new ones.
+        If the user only wants to add a link, ask them for the full list (or the links
+        already configured) before confirming.
+
+        ✅ CONFIRMATION-BASED SAFETY FLOW:
+        - confirm=False (default): validates the links and returns a PREVIEW of the YAML
+          and a readable link summary. Nothing is saved.
+        - Show the preview to the user and wait for explicit approval.
+        - confirm=True: saves the configuration. Call it only after the user approves.
+
+        INPUT RULES:
+        - assessment_id: assessment (plan) UUID. Resolve names with fetch_assessments,
+          check_l2_assessment_exist or check_asset_exist first.
+        - control: the control displayable as a STRING ('1.10', not 1.10).
+        - evidence: the evidence/check name exactly as it appears on the control
+          (list_checks(assetId) shows available names).
+        - column: a column present in that evidence's records.
+        - sequence: optional; defaults to list order.
+
+        Args:
+            assessment_id (str): Assessment / asset plan ID.
+            links (list[EvidenceRecordLink]): Complete list of source → target links.
+            config_name (str): Name stored in the configuration metadata.
+            description (str): Description stored in the metadata (defaults to config_name).
+            confirm (bool): False → preview only; True → save.
+
+        Returns:
+            dict:
+                - success (bool)
+                - preview (bool): True when nothing was saved yet.
+                - yaml (str): The configuration body.
+                - links (list[str]): Readable summary of each link.
+                - warnings (list[str], optional)
+                - error (str, optional)
+                - next_step (str, optional)
+        """
+        try:
+            logger.info(f"update_evidence_record_links: assessment_id={assessment_id}, links={len(links or [])}, confirm={confirm}\n")
+
+            try:
+                uuid.UUID(str(assessment_id).strip())
+            except (ValueError, TypeError):
+                return {"success": False, "error": "assessment_id must be a valid UUID."}
+            assessment_id = str(assessment_id).strip()
+
+            if not links:
+                return {"success": False, "error": "Provide at least one link."}
+
+            # Basic consistency checks
+            sequences = [link.sequence for link in links if link.sequence is not None]
+            if len(sequences) != len(set(sequences)):
+                return {"success": False, "error": "Duplicate sequence numbers in links."}
+
+            warnings: list[str] = []
+            for link in links:
+                if link.source.model_dump() == link.target.model_dump():
+                    return {
+                        "success": False,
+                        "error": f"Link source and target are identical: {link.source.model_dump()}",
+                    }
+
+            # Check that every evidence name exists in the assessment
+            evidence_resp = await utils.make_API_call_to_CCow_and_get_response(
+                f"{constants.URL_PLANS}/{assessment_id}/fetch-all-evidences", "POST", ctx=ctx
+            )
+            if isinstance(evidence_resp, dict) and isinstance(evidence_resp.get("items"), list):
+                known_evidences = {item.get("name") for item in evidence_resp["items"] if item.get("name")}
+                requested = {ref.evidence for link in links for ref in (link.source, link.target)}
+                unknown = sorted(requested - known_evidences)
+                if unknown:
+                    return {
+                        "success": False,
+                        "error": f"Evidence not found in assessment '{assessment_id}': {unknown}",
+                        "available_evidences": sorted(known_evidences)[:100],
+                        "next_step": "Correct the evidence names (use list_checks) and try again.",
+                    }
+            else:
+                logger.warning(f"update_evidence_record_links: could not verify evidences: {evidence_resp}\n")
+                warnings.append("Evidence names could not be verified against the assessment.")
+
+            yaml_body = build_evidence_link_yaml(links, config_name, description or config_name)
+            link_summary = [
+                f"[{link.sequence if link.sequence is not None else i}] "
+                f"{link.source.control}/{link.source.evidence}.{link.source.column} → "
+                f"{link.target.control}/{link.target.evidence}.{link.target.column}"
+                for i, link in enumerate(links, start=1)
+            ]
+
+            if not confirm:
+                return {
+                    "success": True,
+                    "preview": True,
+                    "assessment_id": assessment_id,
+                    "links": link_summary,
+                    "yaml": yaml_body,
+                    "warnings": warnings,
+                    "message": (
+                        "Preview only. Saving replaces ALL existing evidence links on this "
+                        "assessment with the links above."
+                    ),
+                    "next_step": "Show this preview to the user. After explicit approval, call again with confirm=True.",
+                }
+
+            # The endpoint expects a raw YAML body as text/plain
+            headers = dict(wsutils.create_header(ctx))
+            for key in list(headers):
+                if key.lower() == "content-type":
+                    del headers[key]
+            headers["Content-Type"] = "text/plain"
+
+            resp = await asyncio.to_thread(
+                wsutils.post,
+                path=wsutils.build_api_url(
+                    endpoint=f"{constants.URL_PLANS}/{assessment_id}/update-evidence-link-config"
+                ),
+                data=yaml_body,
+                header=headers,
+            )
+            logger.debug(f"update_evidence_record_links output: {resp}\n")
+
+            error = utils.handle_error_response(resp, "update_evidence_record_links")
+            if error:
+                return error
+
+            return {
+                "success": True,
+                "preview": False,
+                "assessment_id": assessment_id,
+                "links": link_summary,
+                "warnings": warnings,
+                "message": f"Saved {len(links)} evidence record link(s) for assessment '{assessment_id}'.",
+                "ui-url": f"{utils.get_assessment_details_ui_url(assessment_id)}",
+            }
+
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            logger.error(f"update_evidence_record_links error: {e}\n")
+            return {"success": False, "error": f"Unexpected error updating evidence record links: {e}"}
