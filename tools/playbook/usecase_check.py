@@ -15,6 +15,7 @@ from utils import utils
 FIRST_KEYS = ["System", "Source", "ResourceID", "ResourceName", "ResourceType", "ResourceLocation", "ResourceTags"]
 LAST_KEYS = ["ValidationStatusCode", "ValidationStatusNotes", "ComplianceStatus", "ComplianceStatusReason", "EvaluatedTime", "UserAction", "ActionStatus", "ActionResponseURL"]
 REMEDIATION = ("create_action", "create_workflow")
+LINK_RECORDS = "link_evidence_records"
 _INPUT_REFERENCE = re.compile(r"\$\{\{\s*inputs\.([A-Za-z_]\w*)\s*\}\}")
 _SQL_OPERATION = re.compile(r"INTERVAL|DATE_ADD|DATE_SUB|DATEDIFF|TIMESTAMPDIFF|JULIANDAY|EXTRACT|<=|>=|<>|!=|[=<>+\-*/]", re.I)
 
@@ -249,7 +250,106 @@ def _rule_evidence_issues(step: dict, rule: dict, evidence: str, wanted: list[st
     return issues
 
 
-def check(doc: Any, remediation_columns: dict[str, list[str]] | None, remediation_confirmed: bool, user_configurable: list[str] | None = None, rule_systems: dict[str, Any] | None = None, new_rules: list[str] | None = None, rule_app_types: dict[str, Any] | None = None, existing_applications: list[Any] | None = None, existing_controls: dict[str, list[dict]] | None = None) -> dict:
+def _record_link_issues(by_id: dict[str, dict], confirmed: bool, existing_controls: dict[str, list[dict]] | None) -> list[dict]:
+    """Checks every link_evidence_records step (designer Step 4.5, Y6 check 25): confirmed by the user, one step per assessment, every link joining two different
+    controls of that assessment by control number (a quoted string), evidence and column, sequences 1, 2, 3 ..., and, for a control the design creates, a prerequisite
+    step that produces its evidence (its rule or SQL rule, or the link_control step into it; a SQL rule's evidenceName must equal the linked evidence)."""
+    issues: list[dict] = []
+    link_steps = [s for s in by_id.values() if s.get("type") == LINK_RECORDS]
+    if not link_steps:
+        return issues
+    if not confirmed:
+        issues.append(_issue("error", "record-links", "the design has evidence record links but the user has not confirmed them: ask which links and columns to create (Step 4.5) and write the step after the answer; 'none' is also the user's answer", link_steps[0].get("id")))
+
+    designed: dict[tuple[str, str], dict] = {}
+    levels: dict[str, Any] = {}
+    for step in by_id.values():
+        if step.get("type") != "create_control":
+            continue
+        config = step.get("config") if isinstance(step.get("config"), dict) else {}
+        assessment = str(config.get("assessmentName") or "").strip()
+        number = str(config.get("displayable") or config.get("alias") or "").strip()
+        if assessment and number:
+            designed[(assessment, number)] = step
+            levels.setdefault(assessment, step.get("level"))
+    held = {str(name).strip(): {str(c.get("number", "")).strip() for c in controls if isinstance(c, dict)}
+            for name, controls in (existing_controls or {}).items() if isinstance(controls, list)}
+
+    def end_of(sid: str, index: int, side: str, ref: Any) -> dict | None:
+        if not isinstance(ref, dict):
+            issues.append(_issue("error", "record-links", f"link {index}: {side} must have control, evidence and column", sid))
+            return None
+        control = ref.get("control")
+        if not isinstance(control, str) or not control.strip():
+            hint = f": YAML read it as the number {control}, which drops trailing zeros (1.10 becomes 1.1); quote the exact number, for example \"1.10\"" if isinstance(control, (int, float)) and not isinstance(control, bool) else ""
+            issues.append(_issue("error", "record-links", f"link {index}: {side}.control must be the control number as a string{hint}", sid))
+            return None
+        missing = [k for k in ("evidence", "column") if not isinstance(ref.get(k), str) or not ref[k].strip()]
+        if missing:
+            issues.append(_issue("error", "record-links", f"link {index}: {side} has no {' or '.join(missing)}", sid))
+            return None
+        return {k: ref[k].strip() for k in ("control", "evidence", "column")}
+
+    seen: dict[str, str] = {}
+    for step in link_steps:
+        sid = step.get("id")
+        config = step.get("config") if isinstance(step.get("config"), dict) else {}
+        assessment = str(config.get("assessmentName") or "").strip()
+        if not assessment:
+            issues.append(_issue("error", "record-links", "config.assessmentName is missing", sid))
+            continue
+        if assessment in seen:
+            issues.append(_issue("error", "record-links", f"'{assessment}' already has an evidence record link step ('{seen[assessment]}'): write one step per assessment holding every link, since each save replaces the previous links", sid))
+        seen[assessment] = sid
+        if not isinstance(step.get("refs"), dict) or "assessment" not in step["refs"]:
+            issues.append(_issue("error", "record-links", "refs must have the key 'assessment' (empty in a Not matched use case)", sid))
+        if levels.get(assessment) and step.get("level") != levels[assessment]:
+            issues.append(_issue("error", "record-links", f"the step is {step.get('level')} but the controls of '{assessment}' are {levels[assessment]}: level is the assessment's level", sid))
+        links = config.get("links")
+        if not isinstance(links, list) or not links:
+            issues.append(_issue("error", "record-links", "config.links must list at least one link", sid))
+            continue
+
+        prerequisites = [by_id[p] for p in step.get("prerequisiteSteps") or [] if p in by_id]
+        pairs: set = set()
+        for index, link in enumerate(links, start=1):
+            if not isinstance(link, dict):
+                issues.append(_issue("error", "record-links", f"link {index} must have sequence, source and target", sid))
+                continue
+            if link.get("sequence") is not None and link.get("sequence") != index:
+                issues.append(_issue("error", "record-links", f"link {index} has sequence {link.get('sequence')}: sequences run 1, 2, 3 ... in list order", sid))
+            source, target = end_of(sid, index, "source", link.get("source")), end_of(sid, index, "target", link.get("target"))
+            if not source or not target:
+                continue
+            if source["control"] == target["control"]:
+                issues.append(_issue("error", "record-links", f"link {index} joins control {source['control']} to itself: a link joins two different controls of the assessment", sid))
+            key = (tuple(source.values()), tuple(target.values()))
+            if key in pairs:
+                issues.append(_issue("error", "record-links", f"link {index} repeats an earlier link", sid))
+            pairs.add(key)
+
+            for side, end in (("source", source), ("target", target)):
+                control = designed.get((assessment, end["control"]))
+                if control is None:
+                    if end["control"] not in held.get(assessment, set()):
+                        issues.append(_issue("error", "record-links", f"link {index}: the {side} control {end['control']} is not a control of '{assessment}'. Links never cross assessments: use link_control or a dependency for that", sid))
+                    continue
+                producers = [p for p in prerequisites
+                             if (p.get("type") == "create_rule"
+                                 and str((p.get("config") or {}).get("assessmentName") or "").strip() == assessment
+                                 and str((p.get("config") or {}).get("displayable") or (p.get("config") or {}).get("alias") or "").strip() == end["control"])
+                             or (p.get("type") == "link_control" and (p.get("config") or {}).get("targetControl") == control.get("id"))]
+                if not producers:
+                    issues.append(_issue("error", "record-links", f"link {index}: prerequisiteSteps has no step that produces the {side} evidence '{end['evidence']}' on control {end['control']} (its rule, its SQL rule or the link_control step into it)", sid))
+                    continue
+                written = [str((p.get("config") or {}).get("evidenceName")) for p in producers
+                           if p.get("type") == "create_rule" and isinstance((p.get("config") or {}).get("sql"), str)]
+                if written and end["evidence"] not in written:
+                    issues.append(_issue("error", "record-links", f"link {index}: the SQL rule on control {end['control']} writes {', '.join(written)}, not the {side} evidence '{end['evidence']}'", sid))
+    return issues
+
+
+def check(doc: Any, remediation_columns: dict[str, list[str]] | None, remediation_confirmed: bool, user_configurable: list[str] | None = None, rule_systems: dict[str, Any] | None = None, new_rules: list[str] | None = None, rule_app_types: dict[str, Any] | None = None, existing_applications: list[Any] | None = None, existing_controls: dict[str, list[dict]] | None = None, record_links_confirmed: bool = False) -> dict:
     issues: list[dict] = []
     steps = _steps(doc)
     if not steps:
@@ -498,6 +598,8 @@ def check(doc: Any, remediation_columns: dict[str, list[str]] | None, remediatio
             elif number not in by_number and name in by_number.values():
                 issues.append(_issue("warning", "controls", f"a control named '{name}' already exists in '{config.get('assessmentName')}' under another number than {number}: reuse it instead of creating a second one", sid))
 
+    issues.extend(_record_link_issues(by_id, record_links_confirmed, existing_controls))
+
     produces_findings = any(re.search(r"NON_COMPLIANT", (s.get("config") or {}).get("sql") or "") for s in by_id.values())
     if (remediation_steps or produces_findings) and not remediation_confirmed:
         issues.append(_issue("error", "remediation-decision", "the user has not confirmed the remediation decision (action, workflow, both or none, and the layer of each): ask it in Questions and write the YAML after the answer; 'none' is also the user's answer"))
@@ -507,7 +609,8 @@ def check(doc: Any, remediation_columns: dict[str, list[str]] | None, remediatio
         "valid": not errors,
         "errors": errors,
         "warnings": [i for i in issues if i["severity"] == "warning"],
-        "checked": {"steps": len(by_id), "rulesWithSql": len(parsed), "remediationSteps": len(remediation_steps)},
+        "checked": {"steps": len(by_id), "rulesWithSql": len(parsed), "remediationSteps": len(remediation_steps),
+                    "recordLinkSteps": sum(1 for s in by_id.values() if s.get("type") == LINK_RECORDS)},
     }
 
 
@@ -523,12 +626,14 @@ async def _blueprint_listing(ctx: Context | None) -> list[dict] | None:
 
 
 @mcp.tool()
-async def check_use_case_design(yaml_text: str, remediation_columns: dict[str, list[str]] | None = None, remediation_confirmed_by_user: bool = False, user_configurable: list[str] | None = None, rule_systems: dict[str, Any] | None = None, new_rules: list[str] | None = None, rule_app_types: dict[str, Any] | None = None, existing_applications: list[Any] | None = None, existing_controls: dict[str, list[dict]] | None = None, ctx: Context | None = None) -> dict:
+async def check_use_case_design(yaml_text: str, remediation_columns: dict[str, list[str]] | None = None, remediation_confirmed_by_user: bool = False, user_configurable: list[str] | None = None, rule_systems: dict[str, Any] | None = None, new_rules: list[str] | None = None, rule_app_types: dict[str, Any] | None = None, existing_applications: list[Any] | None = None, existing_controls: dict[str, list[dict]] | None = None, record_links_confirmed_by_user: bool = False, ctx: Context | None = None) -> dict:
     """
     Purpose:
         Check a use-case YAML against the designer's own rules before it is returned: that it parses, that every step has an id and valid prerequisites, that every
         evidence SQL outputs the 16 mandatory keys in order, that every action or workflow is triggered by an evidence a prerequisite rule writes, that each such evidence
-        outputs the columns its READMEs require at position 8, and that the user's remediation decision was confirmed, and that every value the requirement makes user-configurable is declared in spec.inputs and used. It reads nothing from the platform and writes nothing.
+        outputs the columns its READMEs require at position 8, and that the user's remediation decision was confirmed, and that every value the requirement makes user-configurable is declared in spec.inputs and used,
+        and that every evidence record link step (link_evidence_records) was confirmed by the user, is the only one for its assessment, and links two different controls of that
+        assessment whose evidences its prerequisite steps produce. It reads nothing from the platform and writes nothing.
         validate_use_case_yaml (the platform's schema check) is a different check and does not replace this one.
 
     Inputs:
@@ -545,11 +650,13 @@ async def check_use_case_design(yaml_text: str, remediation_columns: dict[str, l
             application to create, so its `refs` must be empty. Leave it out only when you did not call preflight_tenant.
         existing_controls: {"<assessment name>": [{"number": ..., "name": ...}, ...]} for every existing assessment the design adds controls to: the `controls` describe_assessments returned (parents
             included). A control step whose number is held by a control with another name is an error: take a free number (describe_assessments gives nextFreeNumber). Leave it out only when no
-            existing assessment is reused.
+            existing assessment is reused. An evidence record link may name a control listed here.
         new_rules: the names of the rules this use case builds new (no existing rule). A new L1 rule that feeds an action or workflow must state in its description every column that remediation requires, since its
             output is defined only there. Leave it out when no rule is new.
         user_configurable: the names of the values the requirement says the user sets ("user-configured", "user input", a threshold or period they choose), as named in spec.inputs. Each must be
             declared in spec.inputs and used by a step as ${{ inputs.<name> }}; pass an empty list when the requirement names none. Every ${{ inputs.<name> }} in any step must be declared in spec.inputs whatever you pass.
+        record_links_confirmed_by_user: true only when the user answered the evidence record link question (including "none"), or when no assessment of the design has two controls
+            whose evidences share a column. A link_evidence_records step while this is false is an error.
 
     Returns:
         valid, errors, warnings (each: check, step, message) and checked. Fix every error and call again; do not return a YAML with errors.
@@ -557,7 +664,7 @@ async def check_use_case_design(yaml_text: str, remediation_columns: dict[str, l
     doc, problem = parse(yaml_text)
     if problem:
         return {"valid": False, "errors": [problem], "warnings": [], "checked": {"steps": 0}}
-    result = check(doc, remediation_columns, bool(remediation_confirmed_by_user), user_configurable, rule_systems, new_rules, rule_app_types, existing_applications, existing_controls)
+    result = check(doc, remediation_columns, bool(remediation_confirmed_by_user), user_configurable, rule_systems, new_rules, rule_app_types, existing_applications, existing_controls, bool(record_links_confirmed_by_user))
     blueprint_errors = blueprint_fit.issues(doc, await _blueprint_listing(ctx)) if isinstance(doc, dict) else []
     if blueprint_errors:
         result["errors"] = list(result["errors"]) + blueprint_errors
@@ -565,7 +672,7 @@ async def check_use_case_design(yaml_text: str, remediation_columns: dict[str, l
     if result["valid"]:
         arguments = {"remediation_columns": remediation_columns, "remediation_confirmed_by_user": remediation_confirmed_by_user, "user_configurable": user_configurable,
                      "rule_systems": rule_systems, "new_rules": new_rules, "rule_app_types": rule_app_types, "existing_applications": existing_applications,
-                     "existing_controls": existing_controls}
+                     "existing_controls": existing_controls, "record_links_confirmed_by_user": record_links_confirmed_by_user}
         did = design_store.save(yaml_text, preflight.identity_of(ctx).get("domainName"), arguments)
         if did:
             result["designId"] = did
