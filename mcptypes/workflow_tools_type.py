@@ -93,6 +93,7 @@ class WorkflowActivityVO(BaseModel):
     inputs: Optional[list[WorkflowInputsVO]] = None
     outputs: Optional[list[WorkflowOutputsVO]] = None
     status: Optional[str] = ""
+    tags: Optional[dict[str, list[str]]] = None
     model_config = {
         "extra": "ignore"
     }
