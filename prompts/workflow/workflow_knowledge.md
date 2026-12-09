@@ -110,8 +110,8 @@ Activity:
           dynamicTypeFrom: 
           value: [[variable_value]]
       tags:
-      activityType:
-        - VARIABLE
+        activityType:
+          - VARIABLE
 
 spec:
 #List all the custom variable created in activity here
