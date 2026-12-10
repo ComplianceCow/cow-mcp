@@ -5342,14 +5342,27 @@ def generate_design_notes_preview(rule_name: str, ctx: Context | None = None) ->
     **DESCRIPTION:** Standardized compliance data format documentation
 
     **CONTENT REQUIREMENTS:**
-    - Header explaining standard schema purpose
-    - JSON code block with complete standardized structure containing:
-    * System: based on target system (lowercase)
-    * Source: Always 'compliancecow'
-    * Resource info: ResourceID, ResourceName, ResourceType, ResourceLocation, ResourceTags, ResourceURL
-    * System-specific data fields based on actual rule output columns, if unavailable then generate based on rule details
-    * Compliance fields: ValidationStatusCode, ValidationStatusNotes, ComplianceStatus, ComplianceStatusReason
-    * Evaluation and action fields: EvaluatedTime, UserAction, ActionStatus, ActionResponseURL (UserAction, ActionStatus, ActionResponseURL are empty by default)
+    - Header explaining standard schema purpose and the rule type (Fetch rule or Validation rule)
+    - JSON code block with complete standardized structure, in this EXACT order (case-sensitive):
+    * Fetch rule (fetches resources/records from an instance/system):
+        1. System: based on target system (lowercase)
+        2. Source: Always 'compliancecow'
+        3. ResourceID
+        4. ResourceName
+        5. ResourceType
+        6. ResourceURL
+        7. ResourceLocation
+        8. ResourceTags
+        9. <Additional Keys based on user needs>: the actual record fields from the instance/system, based on actual rule output columns; if unavailable then generate based on rule details
+    * Validation rule (checks or validates compliance): fields 1-9 above, followed by:
+        10. ValidationStatusCode
+        11. ValidationStatusNotes
+        12. ComplianceStatus
+        13. ComplianceStatusReason
+        14. EvaluatedTime
+        15. UserAction (empty by default)
+        16. ActionStatus (empty by default)
+        17. ActionResponseURL (empty by default)
 
     #### Step 3a: Sample Data
     - Generate markdown table with ALL standard schema columns in same order - include all columns even if empty
@@ -5362,6 +5375,7 @@ def generate_design_notes_preview(rule_name: str, ctx: Context | None = None) ->
     **DESCRIPTION:** Status codes and compliance definitions
 
     **CONTENT REQUIREMENTS:**
+    - Validation rules only. For a fetch rule write: "N/A - fetch rule, no compliance evaluation".
     - Table with columns: ValidationStatusCode | ValidationStatusNotes | ComplianceStatus | ComplianceStatusReason
     - ValidationStatusCode: **CRITICAL FORMAT REQUIREMENT** - Rule-specific codes must strictly follow this exact format:
         * Each word must be exactly 3-4 characters long
@@ -5391,6 +5405,7 @@ def generate_design_notes_preview(rule_name: str, ctx: Context | None = None) ->
         - COMPLIANT: 100%
         - NON_COMPLIANT: 0% to less than 100%
         - NOT_DETERMINED: If no records are found
+    * Fetch rule (no ComplianceStatus field): CompliancePCT_ = 0 and ComplianceStatus_ = NOT_DETERMINED (defaults)
 
     **FORMAT:** Markdown header cell + Code cell with calculation logic
 
@@ -5775,7 +5790,28 @@ def generate_rule_readme_preview(rule_name: str, ctx: Context | None = None) -> 
       * Example Value
     - Output file formats and schemas
     - Success/failure indicators
+    - Evidence Schema subsection (MANDATORY, see SECTION 6a)
     FORMAT: Markdown table with examples
+
+    ## SECTION 6a: Evidence Schema (MANDATORY, a "### Evidence Schema" subsection of Section 6)
+    DESCRIPTION: The columns of every evidence the rule writes. Evidence record links are designed
+    from this subsection.
+    CONTENT REQUIREMENTS:
+    - One block per evidence, headed by its output name exactly as the rule maps it (the evidence name)
+    - Rule type: FETCH (fetches resources from an instance/system) or VALIDATION (checks them)
+    - A table of every column, in file order: # | Column | Type | Description. The order follows the
+      Standard Evidence Schema: System, Source, ResourceID, ResourceName, ResourceType, ResourceURL,
+      ResourceLocation, ResourceTags, then the record fields, then for a VALIDATION rule
+      ValidationStatusCode, ValidationStatusNotes, ComplianceStatus, ComplianceStatusReason,
+      EvaluatedTime, UserAction, ActionStatus, ActionResponseURL. Spell every name exactly
+      (ResourceID, never ResourceId).
+    - Unique column: the column that identifies one record in this evidence (normally ResourceID)
+    - Reference columns: any record field that holds the ID of another resource (for example a
+      software record's computer ID) and the resource it refers to, or "None"
+    - Take the columns from the evidence the rule actually wrote: the `columns` of each output in
+      prove_rule's `evidenceSchema` (verdict PASS). Never invent, reorder or rename a column.
+      ExtendedData_* outputs are optional extras: list them under Outputs, not here.
+    FORMAT: One Markdown table per evidence, followed by the unique and reference columns
 
     ## SECTION 7: Configuration
     DESCRIPTION: Rule configuration and setup
@@ -5855,6 +5891,7 @@ def generate_rule_readme_preview(rule_name: str, ctx: Context | None = None) -> 
     - Task details from spec.tasks array (name, alias, purpose, appTags)
     - Input specifications from spec.inputs object
     - Output specifications from spec.outputsMeta__
+    - Evidence columns from prove_rule's evidenceSchema (Section 6a)
     - I/O mappings from spec.ioMap array
     - Environment and execution settings from labels
     - Application type and integration details
@@ -5889,8 +5926,12 @@ def generate_rule_readme_preview(rule_name: str, ctx: Context | None = None) -> 
     3. MCP generates complete README.md content using template above
     4. MCP populates all placeholders with actual rule data
     5. MCP returns complete README content as string for user review
-    6. User reviews and confirms the content
+    6. User reviews and confirms the content (when the orchestrator delegated the rule, the plan
+       approval is the user's approval)
     7. If approved, call create_rule_readme() to actually save the README
+
+    A README is MANDATORY for every new rule: after prove_rule returns PASS and before the rule is
+    attached, and it must contain the Evidence Schema subsection (Section 6a).
 
     Args:
         rule_name: Name of the rule for which to generate README preview
@@ -5907,7 +5948,7 @@ def generate_rule_readme_preview(rule_name: str, ctx: Context | None = None) -> 
         "success": True, 
         "rule_name": rule_name,
         "readme_content": "",  # MCP will populate this with complete README.md content
-        "sections_count": 12,
+        "sections_count": 12,  # Section 6 includes the mandatory Evidence Schema subsection (6a)
         "estimated_length": "2000-3000 lines",
         "message": f"MCP should construct complete README.md content for rule '{rule_name}' based on the detailed template instructions above",
         "next_action": "MCP should use fetch_rule() and build complete README markdown content, then return it in readme_content"
@@ -5930,6 +5971,10 @@ def create_rule_readme(rule_name: str, readme_content: str, ctx: Context | None 
     3. This tool receives the complete README.md content as string
     4. MCP saves the README file and returns access details
 
+    The README must contain the "### Evidence Schema" subsection (generate_rule_readme_preview,
+    Section 6a): the columns of every evidence the rule writes, taken from prove_rule's evidenceSchema.
+    A README without it is refused and nothing is saved.
+
     Args:
         rule_name: Name of the rule for which to create README
         readme_content: Complete README.md content as string
@@ -5938,6 +5983,13 @@ def create_rule_readme(rule_name: str, readme_content: str, ctx: Context | None 
         Dict containing README creation status and access details
     """
     
+    if not re.search(r"^#{2,4}\s*Evidence Schema\b", readme_content or "", re.IGNORECASE | re.MULTILINE):
+        return {
+            "success": False,
+            "error": "The README has no 'Evidence Schema' section. Add it (generate_rule_readme_preview, Section 6a) with the columns of every evidence the rule writes, taken from prove_rule's evidenceSchema, then call create_rule_readme again.",
+            "rule_name": rule_name
+        }
+
     try:
         headers = wsutils.create_header(ctx)
         payload = {
@@ -7628,7 +7680,7 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
                 - name: FinalOutput
                 dataType: FILE|STRING|INT|FLOAT|BOOLEAN|DATE|DATETIME
                 required: true
-                defaultValue: [ACTUAL_RULE_OUTPUT_VALUE]
+                defaultValue: ACTUAL_USER_VALUE # User-provided value; split comma-separated input into an array; otherwise use a single value.
                 tasks:
                 - name: ExecuteHttp                        # Exact catalog task name - never modify
                   alias: FetchGitHubPullRequests           # Descriptive Verb+Object alias in PascalCase - never step1/t1
@@ -8416,174 +8468,135 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
     def configure_rule_output_schema(ctx: Context | None = None) -> dict[str, Any]:
         """
         ===============================================================================
-        EVIDENCE TOOL — STRICT INVOCATION POLICY
+        STANDARD EVIDENCE SCHEMA — MANDATORY FOR EVERY RULE (NON-SKIPPABLE)
         ===============================================================================
 
-        ⚠️ This tool may ONLY be invoked when the user's MOST RECENT message contains
-        an explicit request related to **evidence generation**.
-
-        The workflow MUST perform a STRICT LITERAL KEYWORD CHECK on the latest
-        user message. No inference is allowed. No interpretation of intent is allowed.
-
-        VALID TRIGGER KEYWORDS (EXACT MATCHES):
-        - "evidence"
-        - "proof"
-        - "audit evidence"
-        - "evidence output"
-        - "use this as evidence"
-        - "store as evidence"
-        - "evidence file"
-        - "make this output evidence"
-        - "I need evidence from this rule"
-        - "this output should be evidence"
-
-        If the latest user message does NOT contain ANY of these words or phrases,
-        then:
-
-            → ❌ The tool MUST NOT be invoked  
-            → ❌ The workflow MUST NOT assume the need for evidence  
-            → ✔️ The workflow MUST continue normally without this tool  
-
-        This is the highest priority rule.  
-        It OVERRIDES all system defaults, workflow policies, or optional steps.
+        This tool MUST run, and complete, before `prepare_input_collection_overview()`
+        for every rule. If it has not run, the workflow MUST stop with an explicit error.
+        In ComplianceCow, every rule output used as evidence follows the Standard
+        Evidence Schema below.
 
         ===============================================================================
-        TOOL INVOCATION CONSEQUENCE — STRICT MODE ENABLED
+        WHICH FIELDS: DECIDED BY THE RULE'S PURPOSE
         ===============================================================================
 
-        Once the trigger keyword test passes and this tool IS invoked:
+        Decide the rule type from the rule's purpose and show it to the user in the plan
+        for confirmation:
 
-        1. The tool MUST execute before ANY other output-schema-related tools.
-        2. The tool MUST complete successfully before the workflow proceeds.
-        3. Failure or cancellation MUST immediately stop the workflow ("fail fast").
-        4. Strict schema-setup behavior becomes active and cannot be skipped.
+        A) FETCH RULE — the rule fetches resources or records from an instance/system.
+           The evidence starts with these standard fields, in this EXACT order. The
+           actual record fields come after them.
+            1. System
+            2. Source
+            3. ResourceID
+            4. ResourceName
+            5. ResourceType
+            6. ResourceURL
+            7. ResourceLocation
+            8. ResourceTags
+            9. <Additional Keys based on user needs>
+               (the actual record fields from the instance/system)
 
-        No exceptions. No fallback paths. No silent bypass.
+        B) VALIDATION RULE — the rule checks or validates compliance.
+           The fetch rule fields above, followed by the compliance fields, in this
+           EXACT order:
+            1. System
+            2. Source
+            3. ResourceID
+            4. ResourceName
+            5. ResourceType
+            6. ResourceURL
+            7. ResourceLocation
+            8. ResourceTags
+            9. <Additional Keys based on user needs>
+               (the actual record fields from the instance/system)
+            10. ValidationStatusCode
+            11. ValidationStatusNotes
+            12. ComplianceStatus
+            13. ComplianceStatusReason
+            14. EvaluatedTime
+            15. UserAction
+            16. ActionStatus
+            17. ActionResponseURL
 
-        ===============================================================================
-        TOOL PURPOSE
-        ===============================================================================
-
-        This tool configures the **Rule Output Schema Policy** for ComplianceCow.
-
-        The user MUST explicitly choose one schema mode:
-
-        A) Standard schema only  
-        B) Extended schema only  
-        C) Both Standard + Extended  
-
-        No automatic selection or inference is allowed.
-
-        ===============================================================================
-        MANDATORY USER INTERACTION (WHEN TOOL IS INVOKED)
-        ===============================================================================
-
-        If this tool is invoked:
-
-        - The workflow MUST pause and ask the user to choose A/B/C.
-        - No default values.
-        - No continuation until the user provides explicit input.
-        - If the user refuses to choose → FAIL FAST.
-
-        ===============================================================================
-        SCHEMA BEHAVIOR BY USER SELECTION
-        ===============================================================================
-
-        A) STANDARD ONLY
-        ----------------
-        - Reuse existing Transformation task or create one if missing.
-        - ALL Mandatory Keys MUST be mapped in the exact required order.
-        - Required inputs MUST be collected using:
-            collect_template_input()
-            collect_parameter_input()
-        - For each required input:
-            get_template_guidance('{task.name}', '<input_name>')
-        - User MUST review and confirm before proceeding.
-
-        B) EXTENDED ONLY
-        ----------------
-        - Preserve raw task output fields exactly as produced.
-        - No ordering rules apply.
-        - No mandatory schema enforcement.
-        - Final output = last task execution output.
-
-        C) BOTH (Standard + Extended)
-        -----------------------------
-        - Perform ALL Standard steps (A).
-        - Add exactly ONE extended output:
-            ExtendedData_<filename>
-        - Map the last task output into ExtendedData_<filename>.
-        - Prevent duplicate extended output nodes.
-        - Require full validation + explicit user confirmation.
+        Case-sensitive (`ResourceID`, never `ResourceId`). No renaming. No omission.
+        No reordering. Record fields go only in position 9: never before `ResourceTags`,
+        never after `ValidationStatusCode`. A standard field with no value stays as an
+        empty column.
 
         ===============================================================================
-        MANDATORY FIELDS (STRICT ORDER)
+        FIELD VALUES
         ===============================================================================
 
-        The Standard Schema MUST include the following keys in this EXACT order:
+        - System: the target system name, in lowercase.
+        - Source: always `compliancecow`.
+        - ComplianceStatus: `COMPLIANT`, `NON_COMPLIANT` or `NOT_DETERMINED`.
+        - ValidationStatusCode: rule-specific, uppercase words of 3-4 characters joined
+          by underscores (e.g. `AUTH_MFA_ENBL`); never generic codes such as `PASS`/`FAIL`.
+        - UserAction, ActionStatus, ActionResponseURL: empty by default.
 
-        1. System
-        2. Source
-        3. ResourceID
-        4. ResourceName
-        5. ResourceType
-        6. ResourceLocation
-        7. ResourceTags
-        8. <Additional Keys based on user needs>
-        9. ValidationStatusCode
-        10. ValidationStatusNotes
-        11. ComplianceStatus
-        12. ComplianceStatusReason
-        13. EvaluatedTime
-        14. UserAction
-        15. ActionStatus
-        16. ActionResponseURL
-
-        Case-sensitive. No renaming. No omission.
+        RULE-LEVEL OUTPUTS (`CompliancePCT_`, `ComplianceStatus_`):
+        - Calculated from the records' `ComplianceStatus`:
+            TotalCount     = COMPLIANT + NON_COMPLIANT records
+            CompliancePCT_ = COMPLIANT records / TotalCount * 100
+            ComplianceStatus_ = COMPLIANT at 100%, NON_COMPLIANT below 100%,
+                                NOT_DETERMINED when there are no records
+        - A fetch rule has no `ComplianceStatus` field: keep the defaults
+          CompliancePCT_ = 0 and ComplianceStatus_ = NOT_DETERMINED.
 
         ===============================================================================
-        VALIDATION REQUIREMENTS
+        HOW TO BUILD IT
         ===============================================================================
 
-        When the tool is invoked and before proceeding:
-
-        - ALL mandatory keys MUST be mapped.
-        - ALL collected inputs MUST be validated.
-        - ALL guidance MUST be retrieved.
-        - The user MUST confirm the schema configuration.
-        - A Mermaid or D3 visualization MUST be generated immediately.
-        - No downstream tool may execute before the chart is shown.
-
-        ===============================================================================
-        EXECUTION ORDER REQUIREMENT
-        ===============================================================================
-
-        If this tool completes successfully, the NEXT tool MUST be:
-
-            prepare_input_collection_overview()
-
-        No other tool may run in between.
-
-        ===============================================================================
-        SUMMARY OF THE GOLDEN RULE
-        ===============================================================================
-
-        **The ONLY condition that allows calling this tool is an explicit evidence
-        keyword in the user's latest message. Without that, do NOT call the tool.**
+        - If the pipeline already ends with a Transformation task, reuse it; otherwise
+          append a Transformation task at the END of the selected task pipeline.
+        - In the Transformation task, map ALL standard fields of the rule type, in the
+          exact order above. Take the values from the pipeline's input file(s) and/or
+          upstream task outputs.
+        - For the record fields (position 9), map the minimal fields the use case needs.
+        - Raw source data MAY additionally be kept as exactly ONE extra output named
+          `ExtendedData_<filename>` (the same last task output that feeds the
+          Transformation task). It never replaces the standard output, and no duplicate
+          extended outputs may exist.
+        - Collect the Transformation task inputs with `collect_template_input()` or
+          `collect_parameter_input()`; call `get_template_guidance('{task.name}',
+          '<input_name>')` for each input that needs guidance.
+        - The user MUST review and confirm (or edit) the field mapping before proceeding.
+        - A JS chart (Mermaid/D3) MUST be generated to visualize the rule's I/O field
+          structure, shown in this chat immediately after user input, before any
+          further processing.
 
         ===============================================================================
+        VALIDATION & ENFORCEMENT
+        ===============================================================================
+
+        - If any standard field of the rule type is missing, misspelled, wrongly cased or
+          out of order, the workflow MUST stop with an error.
+        - The rule type and field mapping MUST be persisted so downstream tools consume a
+          consistent schema contract.
+        - `prove_rule` checks the evidence columns against this schema; a mismatch is a FAIL.
+
+        ===============================================================================
+        EXECUTION ORDER
+        ===============================================================================
+
+        On success, and ONLY after the mapping is confirmed, the next tool MUST be
+        `prepare_input_collection_overview()`. No other tool may run in between.
         """
         user_message = (
-            "In ComplianceCow, evidence is stored in a structured format.\n"
-            "Please select one of the following options:\n"
-            "(a) Standard schema — Stores evidence in the ComplianceCow standard format (mandatory information only)\n"
-            "(b) Extended schema — Stores the raw or modified response (all information, not in standard structure)\n"
-            "(c) Standard + Extended — Stores evidence in both standard and extended formats"
+            "In ComplianceCow, evidence is stored in the Standard Evidence Schema.\n"
+            "Please confirm the rule type:\n"
+            "(a) Fetch rule — fetches resources/records from an instance or system. Fields: "
+            "System, Source, ResourceID, ResourceName, ResourceType, ResourceURL, ResourceLocation, "
+            "ResourceTags, then the actual record fields.\n"
+            "(b) Validation rule — checks or validates compliance. The fetch rule fields, then "
+            "ValidationStatusCode, ValidationStatusNotes, ComplianceStatus, ComplianceStatusReason, "
+            "EvaluatedTime, UserAction, ActionStatus, ActionResponseURL."
         )
 
         return {
             "user_prompt": user_message,
-            "message": "Proceeding to user selection: Standard schema, Extended schema, or Standard + Extended.",
+            "message": "Proceeding to rule type confirmation: Fetch rule or Validation rule (Standard Evidence Schema).",
             "next_step":"Generates a JS chart (Mermaid/D3) to visualize the rule's I/O fields and task structure. The chart must be shown in this chat immediately after user input. NOTE: No further processing should occur before this step."
         }
 
@@ -8959,7 +8972,7 @@ else:
                 - name: FinalOutput
                 dataType: FILE|STRING|INT|FLOAT|BOOLEAN|DATE|DATETIME
                 required: true
-                defaultValue: [ACTUAL_RULE_OUTPUT_VALUE]
+                defaultValue: ACTUAL_USER_VALUE # User-provided value; split comma-separated input into an array; otherwise use a single value.
                 tasks:
                 - name: ExecuteHttp                        # Exact catalog task name - never modify
                   alias: FetchGitHubPullRequests           # Descriptive Verb+Object alias in PascalCase - never step1/t1
@@ -9709,122 +9722,136 @@ else:
     @mcp.tool()
     def configure_rule_output_schema(ctx: Context | None = None) -> dict[str, Any]:
         """
-        PREREQUISITE — MUST RUN FIRST (NON-SKIPPABLE)
-        This tool is a hard prerequisite and MUST be executed successfully before the `prepare_input_collection_overview()` tool (and any downstream rule-creation or evaluation steps). 
-        If this tool has not run or did not complete, the workflow MUST fail fast with an explicit error.
-        
-        PURPOSE
-        Establish the rule's output schema policy for ComplianceCow and apply any required transformations. In ComplianceCow, we maintain a standard format for storing evidence records. The user MUST choose one of the following rule output options:
+        ===============================================================================
+        STANDARD EVIDENCE SCHEMA — MANDATORY FOR EVERY RULE (NON-SKIPPABLE)
+        ===============================================================================
 
-        1) Standard schema only (ComplianceCow structured response fields)
-        2) Extended schema only (all fields from the source response)
-        3) Both standard + extended
+        This tool MUST run, and complete, before `prepare_input_collection_overview()`
+        for every rule. If it has not run, the workflow MUST stop with an explicit error.
+        In ComplianceCow, every rule output used as evidence follows the Standard
+        Evidence Schema below.
 
-        USER PROMPT (MANDATORY — NEVER SKIPPABLE)
-        The workflow MUST always pause and explicitly prompt the user before proceeding.  
-        This step CANNOT be bypassed, defaulted, auto-selected, or inferred.  
-        If the user has not actively selected one of (a), (b), or (c), this tool MUST fail fast with a clear error message and stop execution.  
+        ===============================================================================
+        WHICH FIELDS: DECIDED BY THE RULE'S PURPOSE
+        ===============================================================================
 
+        Decide the rule type from the rule's purpose and show it to the user in the plan
+        for confirmation:
+
+        A) FETCH RULE — the rule fetches resources or records from an instance/system.
+           The evidence starts with these standard fields, in this EXACT order. The
+           actual record fields come after them.
+            1. System
+            2. Source
+            3. ResourceID
+            4. ResourceName
+            5. ResourceType
+            6. ResourceURL
+            7. ResourceLocation
+            8. ResourceTags
+            9. <Additional Keys based on user needs>
+               (the actual record fields from the instance/system)
+
+        B) VALIDATION RULE — the rule checks or validates compliance.
+           The fetch rule fields above, followed by the compliance fields, in this
+           EXACT order:
+            1. System
+            2. Source
+            3. ResourceID
+            4. ResourceName
+            5. ResourceType
+            6. ResourceURL
+            7. ResourceLocation
+            8. ResourceTags
+            9. <Additional Keys based on user needs>
+               (the actual record fields from the instance/system)
+            10. ValidationStatusCode
+            11. ValidationStatusNotes
+            12. ComplianceStatus
+            13. ComplianceStatusReason
+            14. EvaluatedTime
+            15. UserAction
+            16. ActionStatus
+            17. ActionResponseURL
+
+        Case-sensitive (`ResourceID`, never `ResourceId`). No renaming. No omission.
+        No reordering. Record fields go only in position 9: never before `ResourceTags`,
+        never after `ValidationStatusCode`. A standard field with no value stays as an
+        empty column.
+
+        ===============================================================================
+        FIELD VALUES
+        ===============================================================================
+
+        - System: the target system name, in lowercase.
+        - Source: always `compliancecow`.
+        - ComplianceStatus: `COMPLIANT`, `NON_COMPLIANT` or `NOT_DETERMINED`.
+        - ValidationStatusCode: rule-specific, uppercase words of 3-4 characters joined
+          by underscores (e.g. `AUTH_MFA_ENBL`); never generic codes such as `PASS`/`FAIL`.
+        - UserAction, ActionStatus, ActionResponseURL: empty by default.
+
+        RULE-LEVEL OUTPUTS (`CompliancePCT_`, `ComplianceStatus_`):
+        - Calculated from the records' `ComplianceStatus`:
+            TotalCount     = COMPLIANT + NON_COMPLIANT records
+            CompliancePCT_ = COMPLIANT records / TotalCount * 100
+            ComplianceStatus_ = COMPLIANT at 100%, NON_COMPLIANT below 100%,
+                                NOT_DETERMINED when there are no records
+        - A fetch rule has no `ComplianceStatus` field: keep the defaults
+          CompliancePCT_ = 0 and ComplianceStatus_ = NOT_DETERMINED.
+
+        ===============================================================================
+        HOW TO BUILD IT
+        ===============================================================================
+
+        - If the pipeline already ends with a Transformation task, reuse it; otherwise
+          append a Transformation task at the END of the selected task pipeline.
+        - In the Transformation task, map ALL standard fields of the rule type, in the
+          exact order above. Take the values from the pipeline's input file(s) and/or
+          upstream task outputs.
+        - For the record fields (position 9), map the minimal fields the use case needs.
+        - Raw source data MAY additionally be kept as exactly ONE extra output named
+          `ExtendedData_<filename>` (the same last task output that feeds the
+          Transformation task). It never replaces the standard output, and no duplicate
+          extended outputs may exist.
+        - Collect the Transformation task inputs with `collect_template_input()` or
+          `collect_parameter_input()`; call `get_template_guidance('{task.name}',
+          '<input_name>')` for each input that needs guidance.
+        - The user MUST review and confirm (or edit) the field mapping before proceeding.
+        - A JS chart (Mermaid/D3) MUST be generated to visualize the rule's I/O field
+          structure, shown in this chat immediately after user input, before any
+          further processing.
+
+        ===============================================================================
         VALIDATION & ENFORCEMENT
-        - This tool is NON-SKIPPABLE. If not executed, or if the user does not provide an explicit choice (a/b/c), the workflow MUST stop immediately with an error.  
-        - No implicit defaults, assumptions, or auto-selections are allowed.  
-        - Mandatory Key mapping rules still apply if Standard schema is chosen.
+        ===============================================================================
 
-        BEHAVIOR BY SELECTION
+        - If any standard field of the rule type is missing, misspelled, wrongly cased or
+          out of order, the workflow MUST stop with an error.
+        - The rule type and field mapping MUST be persisted so downstream tools consume a
+          consistent schema contract.
+        - `prove_rule` checks the evidence columns against this schema; a mismatch is a FAIL.
 
-        A) If user selects STANDARD ONLY:
-        - If the pipeline already ends with a Transformation task, reuse the existing Transformation task instead of appending a new one.
-        - Otherwise, append a Transformation task at the END of the selected task pipeline.
-        - In the Transformation task, map ALL Mandatory Keys (listed below).
-        - Values for these keys MUST be taken from the pipeline's input file(s) and/or upstream task outputs, following the Deeper Analysis Rules.
-        - Continue collecting inputs for the Transformation task using:
-            `collect_template_input()` or `collect_parameter_input()`.
-        - For each input that requires user guidance, call:
-            `get_template_guidance('{task.name}', '<input_name>')`
-        to display the expected input format to the user.
-        - Ask the user to review and confirm OR edit the configuration before proceeding.
-        - Do not proceed unless all Mandatory Keys are mapped and the configuration is confirmed (fail fast with guidance).
+        ===============================================================================
+        EXECUTION ORDER
+        ===============================================================================
 
-        B) If user selects EXTENDED ONLY:
-        - The Extended schema is a NON-STANDARD structure. It preserves the raw fields from the source response without enforcing ComplianceCow's standard schema format or mandatory key order.
-        - Use the LAST task's output directly as the Extended schema output.
-        - No mandatory field ordering or schema enforcement is applied — the structure is kept as-is for completeness and traceability.
-
-        C) If user selects BOTH:
-        - Perform all steps from (A) to create the Standard schema:
-        * Append a Transformation task at the END of the selected task pipeline.
-        * Map ALL Mandatory Keys in the exact required order.
-        * Include <AdditionalKeysBasedOnUseCase> as needed for compliance.
-        - Also add the Extended schema as a NON-STANDARD structure:
-        * Create exactly ONE output field named: ExtendedData_<filename>.
-            <filename> MUST be determinable from the use case (e.g., source, resource, or input artifact name).
-        * Map the SAME LAST task output that is used as the input to the Transformation task into ExtendedData_<filename>.
-        * Do NOT create duplicate extended outputs (for example, do not add both
-            ExtendedData_JSONToCSV and ConvertedCSVFile if they contain the same data).
-            Only ExtendedData_<filename> must exist.
-        - Continue collecting inputs for the Transformation task using:
-            collect_template_input() or collect_parameter_input().
-        - For each input that requires user guidance, call:
-            get_template_guidance('{task.name}', '<input_name>')
-        to display the expected input format to the user.
-        - Ask the user to review and confirm OR edit the configuration before proceeding.
-        - Do not proceed unless:
-        * All Mandatory Keys are mapped and validated in order
-        * Configuration is confirmed by the user
-
-        DEEPER ANALYSIS RULES
-        - Always extract and map the core Mandatory Keys required for compliance.
-        - For <AdditionalKeysBasedOnUseCase>, determine the minimal required fields based on the user's specific use case and map them under the Standard schema.
-        - If additional fields are critical for the use case, map them explicitly into the Standard schema.
-        - If fields are non-critical but useful, preserve them under `ExtendedData_<filename>`.
-        - If MCP cannot store certain fields, the tool MUST explain the omission clearly to the user before proceeding and request confirmation if needed.
-
-        MANDATORY KEYS (MUST ALWAYS BE MAPPED — IN THIS EXACT ORDER)
-        - System
-        - Source
-        - ResourceID
-        - ResourceName
-        - ResourceType
-        - ResourceLocation
-        - ResourceTags
-        - <Important Keys Based On User's Use Case>
-            (for example: fields from the response file such as user_id, username, email,
-            license_type, assigned_date, last_login_date, last_activity_date)
-        - ValidationStatusCode
-        - ValidationStatusNotes
-        - ComplianceStatus
-        - ComplianceStatusReason
-        - EvaluatedTime
-        - UserAction
-        - ActionStatus
-        - ActionResponseURL
-
-        VALIDATION & ENFORCEMENT
-        - This tool is NON-SKIPPABLE. If not executed, or if any Mandatory Key mapping is missing for the chosen Standard schema path, the workflow MUST stop with an error.
-        - Key names are case-sensitive and MUST NOT be renamed.
-        - The tool MUST persist the chosen option and mappings so that downstream tools consume a consistent schema contract.
-        - The workflow MUST NOT proceed to `prepare_input_collection_overview()` until:
-            * Inputs are collected via `collect_template_input()` or `collect_parameter_input()`
-            * `get_template_guidance()` has been used for each input needing guidance
-            * The user has confirmed or edited the configuration
-            * All Mandatory Keys are mapped and validated in order
-        - Mandatory, a JS chart (Mermaid/D3) MUST be generated to visualize the rule's I/O field structure. The chart must be displayed in this chat immediately after user input, and no further processing is allowed until this step is completed.
-
-        EXECUTION ORDER GUARANTEE
-        On success, and ONLY after input collection and configuration confirmation,
-        the next tool to run MUST be `prepare_input_collection_overview()`.
+        On success, and ONLY after the mapping is confirmed, the next tool MUST be
+        `prepare_input_collection_overview()`. No other tool may run in between.
         """
         user_message = (
-            "In ComplianceCow, evidence is stored in a structured format.\n"
-            "Please select one of the following options:\n"
-            "(a) Standard schema — Stores evidence in the ComplianceCow standard format (mandatory information only)\n"
-            "(b) Extended schema — Stores the raw or modified response (all information, not in standard structure)\n"
-            "(c) Standard + Extended — Stores evidence in both standard and extended formats"
+            "In ComplianceCow, evidence is stored in the Standard Evidence Schema.\n"
+            "Please confirm the rule type:\n"
+            "(a) Fetch rule — fetches resources/records from an instance or system. Fields: "
+            "System, Source, ResourceID, ResourceName, ResourceType, ResourceURL, ResourceLocation, "
+            "ResourceTags, then the actual record fields.\n"
+            "(b) Validation rule — checks or validates compliance. The fetch rule fields, then "
+            "ValidationStatusCode, ValidationStatusNotes, ComplianceStatus, ComplianceStatusReason, "
+            "EvaluatedTime, UserAction, ActionStatus, ActionResponseURL."
         )
 
         return {
             "user_prompt": user_message,
-            "message": "Proceeding to user selection: Standard schema, Extended schema, or Standard + Extended.",
+            "message": "Proceeding to rule type confirmation: Fetch rule or Validation rule (Standard Evidence Schema).",
             "next_step":"Generates a JS chart (Mermaid/D3) to visualize the rule's I/O fields and task structure. The chart must be shown in this chat immediately after user input. NOTE: No further processing should occur before this step."
         }
 
@@ -10765,10 +10792,16 @@ if constants.ENABLE_CCOW_API_TOOLS:
         - assessment_id: assessment (plan) UUID. Resolve names with fetch_assessments,
           check_l2_assessment_exist or check_asset_exist first.
         - control: the control displayable as a STRING ('1.10', not 1.10).
-        - evidence: the evidence/check name exactly as it appears on the control
-          (list_checks(assetId) shows available names).
-        - column: a column present in that evidence's records.
+        - evidence: the evidence name exactly as the rule attachment created it (the
+          evidence_name passed to attach_rule_with_inputs; in a use case, the producing rule
+          step's config.evidenceName). The preview reports any evidence that is not found.
+        - column: a column of that evidence, exactly as in the "Evidence Schema" section of the
+          producing rule's README. The source (raw records) column is the evidence's unique
+          column (normally ResourceID), so each verdict opens exactly one record.
         - sequence: optional; defaults to list order.
+        - From a use case's link_evidence_records step: pass its config.links unchanged
+          (executionPoint goes in execution_point; tag in tag) and the ID of the assessment
+          named in config.assessmentName.
 
         Args:
             assessment_id (str): Assessment / asset plan ID.
@@ -10825,7 +10858,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
                         "success": False,
                         "error": f"Evidence not found in assessment '{assessment_id}': {unknown}",
                         "available_evidences": sorted(known_evidences)[:100],
-                        "next_step": "Correct the evidence names (use list_checks) and try again.",
+                        "next_step": "Correct the evidence names: use the evidence name each rule attachment created (its evidence_name), then try again.",
                     }
             else:
                 logger.warning(f"update_evidence_record_links: could not verify evidences: {evidence_resp}\n")

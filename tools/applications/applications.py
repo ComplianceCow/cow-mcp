@@ -10,6 +10,10 @@ from constants import constants
 from mcptypes import assets_tools_type as vo
 from fastmcp import Context
 
+# A valid placeholder for the application URL when the real one is not known at creation. The user replaces it in the platform, on the
+# application's page, when entering the credentials.
+PLACEHOLDER_APP_URL = "https://change-me.example.com"
+
 
 
 @mcp.tool()
@@ -17,6 +21,17 @@ async def list_application_types(name: str | None = None, version: str | None = 
 
     """
     Recommend and retrieve ComplianceCow application types based on the user's integration requirements.
+
+    -------------------------------------------------------------------------
+    DELEGATED MODE (called by an orchestrator)
+    -------------------------------------------------------------------------
+
+    When an orchestrator delegates this step and gives the values (application
+    type, credential type and version, application name, scope name,
+    description, application ids, tags, linked applications), the user already
+    approved them in its plan: use them as given, do not run discovery, and do
+    not ask for confirmation. The questions and confirmations below are for a
+    user talking to you directly.
 
     -------------------------------------------------------------------------
     PURPOSE
@@ -424,7 +439,11 @@ async def describe_application_types(names: list[str], ctx: Context | None = Non
 @mcp.tool()
 async def create_application_types(application_type_name: str, ctx: Context | None = None) -> dict:
     """
-    Create an application type from its blueprint, or reuse it if available.
+    Create an application type in this tenant from its blueprint, or reuse it if available.
+
+    The application type is a ComplianceCow resource shared by the whole tenant. Call this only when a person
+    explicitly agreed to create this application type (for example through an orchestrator's plan, where the
+    user agreed to create missing application types), never on your own.
 
     Args:
         application_type_name (str): Exact, case-sensitive blueprint name, e.g. 'HttpRequest'.
@@ -765,13 +784,34 @@ async def create_application(
     credential_type: str,
     credential_version: str,
     credential_name: str,
-    application_url: str,
+    application_url: str | None = None,
     additional_tags: dict[str, list[str]] | None = None,
     ctx: Context | None = None,
     referenced_credential_ids: list[str] | None = None,
 ):
     """
     Create a new ComplianceCow application.
+
+    application_name / application_version: the application TYPE (meta.name / meta.version of the
+    application configuration), not the name the new application gets.
+    credential_name: the name the new application gets (an orchestrator passes its step name).
+    credential_type / credential_version: the two parts of a credential type written "<name> <version>",
+    for example "BearerToken" and "1.1.1".
+    application_url: the base URL of the system. When it is not known, leave it out: a valid placeholder
+    is used, the result says applicationURLIsPlaceholder, and the user replaces it in the platform on the
+    application's page (redirectURL) when entering the credentials.
+
+    -------------------------------------------------------------------------
+    DELEGATED MODE (called by an orchestrator)
+    -------------------------------------------------------------------------
+
+    When an orchestrator delegates this step and gives the values (application
+    type, credential type and version, application name, scope name,
+    description, application ids, tags, linked applications), the user already
+    approved them in its plan: use them as given, do not run discovery, and do
+    not ask for confirmation. The questions and confirmations below are for a
+    user talking to you directly.
+
     -------------------------------------------------------------------------
     PURPOSE
     -------------------------------------------------------------------------
@@ -1195,6 +1235,10 @@ async def create_application(
             for key, values in additional_tags.items():
                 labels.setdefault(key, []).extend(values)
 
+        url_is_placeholder = not (application_url or "").strip()
+        if url_is_placeholder:
+            application_url = PLACEHOLDER_APP_URL
+
         payload = {
             "credentials": [
                 {
@@ -1250,6 +1294,9 @@ async def create_application(
             "isValidated": application.get("isValidated", False),
             "referencedCredentialIds": application.get("referencedCredentialIds") or [],
             "redirectURL": f"{constants.COW_BASE_URL}/ui/applications-catalog?applicationId="+application["id"],
+            **({"applicationURLIsPlaceholder": True,
+                "note": "The application URL is a placeholder: the user replaces it with the real one on the application's page (redirectURL) when entering the credentials."}
+               if url_is_placeholder else {}),
         }
     except Exception as e:
         logger.error(traceback.format_exc())
@@ -1262,6 +1309,20 @@ async def create_application(
 async def create_application_scope(scope_name: str,description: str, credential_ref: list[str], ctx: Context | None = None) -> dict:
     """
     Create a new ComplianceCow Application Scope.
+
+    A scope that lacks an application is repaired with update_application_scope_applications (preview, then
+    apply); never create a second scope for it.
+
+    -------------------------------------------------------------------------
+    DELEGATED MODE (called by an orchestrator)
+    -------------------------------------------------------------------------
+
+    When an orchestrator delegates this step and gives the values (application
+    type, credential type and version, application name, scope name,
+    description, application ids, tags, linked applications), the user already
+    approved them in its plan: use them as given, do not run discovery, and do
+    not ask for confirmation. The questions and confirmations below are for a
+    user talking to you directly.
 
     -------------------------------------------------------------------------
     PURPOSE
@@ -1855,9 +1916,13 @@ async def update_linked_applications(
 
 
 @mcp.tool()
-async def list_applications(application_name: str | None = None,application_version: str | None = None,id: str | None = None,validated_only: bool | None = None,ctx: Context | None = None) -> dict:
+async def list_applications(application_name: str | None = None,application_version: str | None = None,id: str | None = None,validated_only: bool | None = None,credential_name: str | None = None,ctx: Context | None = None) -> dict:
     """
     Retrieve existing ComplianceCow applications.
+
+    credential_name: keep only the application whose name (credentialName) equals this exactly (leading and
+    trailing spaces ignored). Use it to check whether an application exists before creating it; a similar
+    name is not the same application.
 
     Optional filters. Omit both to list applications.
     • id: Application ID (to fetch a specific application)
@@ -2127,6 +2192,8 @@ async def list_applications(application_name: str | None = None,application_vers
         applications = []
         for item in items:
             if validated_only is True and not item.get("isValidated", False):
+                continue
+            if credential_name is not None and str(item.get("credentialName") or "").strip() != credential_name.strip():
                 continue
             applications.append(
                 {

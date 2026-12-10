@@ -164,8 +164,9 @@ async def review(p: Prepared, post_validate: Post) -> dict:
 
 
 def outcome_of(status_code: int | None, body: Any, problem: str | None = None) -> dict:
-    """The load route's answer, whole. It says what happened in `status` (success, conflict or error), and a write that happened says
-    `action: pushed`. Only that decides whether it was pushed; an answer in a form not known here is never taken for a success, whatever
+    """The load route's answer, whole. It says what happened in `status` (success, unchanged, conflict or error), and a write that happened
+    says `action: pushed`. `unchanged` means this id and version are already in the catalog with exactly this content: nothing was written
+    because nothing had to be, so the use case is in the catalog. An answer in a form not known here is never taken for a success, whatever
     the HTTP code."""
     if problem:
         return {"pushed": False, "problem": problem}
@@ -182,6 +183,11 @@ def outcome_of(status_code: int | None, body: Any, problem: str | None = None) -
             out["loaded"] = {k: body[k] for k in ("key", "content_hash", "stats") if k in body}
         else:
             out["problem"] = f"the backend said success but not that it pushed (action {body.get('action')!r}), so nothing is assumed"
+    elif verdict == "unchanged":
+        out["pushed"] = True
+        out["unchanged"] = True
+        out["loaded"] = {k: body[k] for k in ("key",) if k in body}
+        out["note"] = "This id and version are already in the catalog with exactly this content; nothing had to be written."
     elif verdict == "conflict":
         out["conflict"] = True
         out["problem"] = body.get("error") or "this id and version are already in the catalog"
