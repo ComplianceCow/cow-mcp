@@ -7,12 +7,14 @@ import json
 import re
 import time
 from typing import Any, Callable
+from uuid import UUID
 
 from fastmcp import Context
 
 from constants import constants
 from mcpconfig.config import mcp
 from tools.playbook import verify_run
+from utils import assistant as assistant_utils
 from utils import utils, wsutils
 
 NO_APPLICATION = {"nocredapp", "nocred", ""}
@@ -97,7 +99,7 @@ def judge(status: str | None, tasks: list[dict]) -> dict:
     return {"verdict": "FAIL", "firstError": {"task": first["name"], "message": message, "kind": kind, "fix": fix}, "consequences": consequences}
 
 
-async def prove(rule_name: str, chosen: Any, wait_seconds: int, ctx: Context | None, adapters: dict | None = None, samples: int = 3) -> dict:
+async def prove( rule_name: str, chosen: Any, wait_seconds: int, adapters: dict | None = None, samples: int = 3, main_application_id: str | None = None, ctx: Context | None = None) -> dict:
     """The tool's logic. `adapters` replaces the platform calls in tests."""
     from tools.rules import rules as rules_module
 
@@ -130,8 +132,49 @@ async def prove(rule_name: str, chosen: Any, wait_seconds: int, ctx: Context | N
     if not isinstance(structure, dict) or not (structure.get("spec") or {}):
         return {"success": False, "rule": rule_name, "verdict": "NOT_FOUND", "error": f"The rule '{rule_name}' could not be read from the tenant."}
 
-    needs = application_needs(structure)
-    applications, missing, ambiguous = pick_applications(needs, await a["apps"](), chosen)
+    if main_application_id:
+        catalog = {app["id"]: app for app in await a["apps"]() if app.get("id")}
+        try:
+            if main_application_id not in catalog:
+                catalog.update(await assistant_utils.get_application_credentials_by_ids([main_application_id], ctx))
+            main_application = catalog.get(main_application_id) or {}
+            reference_ids = main_application.get("referencedCredentialIds") or []
+            missing_ids = [application_id for application_id in reference_ids if application_id not in catalog]
+            catalog.update(await assistant_utils.get_application_credentials_by_ids(missing_ids, ctx))
+        except LookupError:
+            return {
+                "success": False,
+                "rule": rule_name,
+                "verdict": "NEEDS_APPLICATION",
+                "error": "Could not read the main application or its linked applications.",
+            }
+
+        tasks = assistant_utils.rule_application_requirements(structure)
+        resolved = assistant_utils.resolve_application_bindings(tasks, catalog, [main_application_id])
+        if not resolved.get("ready"):
+            return {
+                "success": True,
+                "rule": rule_name,
+                "verdict": "NEEDS_APPLICATION",
+                "applicationBindings": resolved,
+            }
+        applications = []
+        for task in resolved["tasks"]:
+            application = task.get("application")
+            if application is None:
+                continue
+            entry = {
+                "applicationId": application["applicationId"],
+                "name": application["credentialName"],
+                "applicationType": application["applicationType"].split("::", 1)[0],
+                "appTags": task["appTags"],
+            }
+            if entry not in applications:
+                applications.append(entry)
+        missing, ambiguous = [], {}
+    else:
+        needs = application_needs(structure)
+        applications, missing, ambiguous = pick_applications(needs, await a["apps"](), chosen)
     if ambiguous:
         return {"success": True, "rule": rule_name, "verdict": "NEEDS_CHOICE", "candidates": ambiguous,
                 "fix": "several validated applications fit: call again with `applications` naming the one the rule is for (its name or id), for example the application the design names for it"}
@@ -177,7 +220,13 @@ async def prove(rule_name: str, chosen: Any, wait_seconds: int, ctx: Context | N
 
 
 @mcp.tool()
-async def prove_rule(rule_name: str, applications: list[str] | dict[str, str] | None = None, wait_seconds: int = 120, ctx: Context | None = None) -> dict:
+async def prove_rule(
+    rule_name: str,
+    applications: list[str] | dict[str, str] | None = None,
+    wait_seconds: int = 120,
+    ctx: Context | None = None,
+    main_application_id: str | None = None,
+) -> dict:
     """
     Purpose:
         Run a rule once and say whether it works. A rule can be created without error and still fail when run, and the engine marks a task completed even when it wrote an error to its log, so this reads
@@ -189,9 +238,22 @@ async def prove_rule(rule_name: str, applications: list[str] | dict[str, str] | 
         applications: the applications to run with, as a list of names or ids (the application the rule is for). Needed only when the tenant has several validated applications of a type the rule
             needs (a generic HTTP rule fits every HttpRequest application): the tool never guesses between them. With one validated application of a type, it is used.
         wait_seconds: how long to wait for the execution (default 120).
+        main_application_id: the verified main application for a linked rule. The proof resolves later tasks through that instance's saved links.
 
     Returns:
         verdict: PASS, FAIL, NEEDS_APPLICATION (no validated application of a type the rule needs), NEEDS_CHOICE (several do: candidates lists them), NOT_FOUND or TIMEOUT. With a run: tasks (name, status, errors, outputs with row counts and a sample),
         firstError (task, message, kind, fix), consequences (the later errors) and, for a PASS with an empty output, a warning.
     """
-    return await prove(rule_name, applications, max(10, min(int(wait_seconds), 600)), ctx)
+    if main_application_id:
+        try:
+            main_application_id = str(UUID(main_application_id))
+        except ValueError:
+            return {
+                "success": False,
+                "verdict": "NEEDS_APPLICATION",
+                "error": "Provide a valid main application ID.",
+            }
+    return await prove(
+        rule_name, applications, max(10, min(int(wait_seconds), 600)), ctx,
+        main_application_id=main_application_id,
+    )

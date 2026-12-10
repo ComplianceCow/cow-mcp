@@ -271,6 +271,27 @@ def check(doc: Any, remediation_columns: dict[str, list[str]] | None, remediatio
             if needed not in by_id:
                 issues.append(_issue("error", "structure", f"prerequisite '{needed}' is not a step of this use case", s.get("id") if isinstance(s.get("id"), str) else None))
 
+    earlier_application_steps: set[str] = set()
+    for step in steps:
+        if step.get("type") != "create_application":
+            continue
+        step_id = step.get("id")
+        config = step.get("config") if isinstance(step.get("config"), dict) else {}
+        if "linkedApplicationSteps" in config:
+            links = config["linkedApplicationSteps"]
+            prerequisites = step.get("prerequisiteSteps") or []
+            if not isinstance(links, list) or any(
+                not isinstance(link, str) or link not in earlier_application_steps or link not in prerequisites
+                for link in links
+            ):
+                issues.append(_issue(
+                    "error", "application-links",
+                    "linkedApplicationSteps must name earlier application steps also listed in prerequisiteSteps",
+                    step_id,
+                ))
+        if isinstance(step_id, str):
+            earlier_application_steps.add(step_id)
+
     producers: dict[str, dict] = {}
     parsed: dict[str, dict] = {}
     for sid, s in by_id.items():
