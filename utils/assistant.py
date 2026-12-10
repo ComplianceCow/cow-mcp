@@ -423,6 +423,124 @@ def get_scope_application_ids(scope: dict) -> list[str]:
     return value
 
 
+def rule_application_requirements(rule: dict) -> list[dict]:
+    tasks = (rule.get("spec") or {}).get("tasks", rule.get("tasks")) or []
+    return [
+        {
+            "task": task.get("alias") or task.get("aliasref") or task.get("name") or f"Task {index}",
+            "appTags": task.get("appTags") or {},
+        }
+        for index, task in enumerate(tasks, 1)
+    ]
+
+
+def task_requires_application_credentials(task: dict) -> bool:
+    return any(value.lower() != "nocredapp" for value in task["appTags"].get("appType", []) if value)
+
+
+def application_matches_tags(application: dict, tags: dict) -> bool:
+    application_tags = application.get("othersTags") or {}
+    return all(
+        not values or set(values).intersection(application_tags.get(key) or [])
+        for key, values in tags.items()
+    )
+
+
+def resolve_application_bindings(
+    tasks: list[dict],
+    catalog: dict[str, dict],
+    scope_ids: list[str] | None = None,
+) -> dict:
+    if not tasks or not any(map(task_requires_application_credentials, tasks)):
+        return {"status": "no_credentialed_tasks", "tasks": tasks}
+    if not task_requires_application_credentials(tasks[0]):
+        return {"status": "no_credentialed_first_task", "tasks": tasks}
+
+    main_tags = tasks[0]["appTags"]
+    scope_apps = catalog.values() if scope_ids is None else (
+        catalog[application_id] for application_id in scope_ids if application_id in catalog
+    )
+    candidates = [app for app in scope_apps if application_matches_tags(app, main_tags)]
+    if len(candidates) != 1:
+        return {
+            "status": "ambiguous_main" if candidates else "missing_main",
+            "tasks": tasks,
+            "mainCandidates": [application_binding_summary(app) for app in candidates],
+            "catalogCandidates": [
+                application_binding_summary(app) for app in catalog.values() if application_matches_tags(app, main_tags)
+            ],
+        }
+
+    main_application = candidates[0]
+    main_id = main_application["id"]
+    reference_ids = list(dict.fromkeys(main_application.get("referencedCredentialIds") or []))
+    linked_apps = [catalog[key] for key in reference_ids if key in catalog and key != main_id]
+    task_applications = [main_application, *linked_apps]
+    results = [{**tasks[0], "status": "main", "application": application_binding_summary(main_application)}]
+    for task in tasks[1:]:
+        if not task_requires_application_credentials(task):
+            results.append({**task, "status": "no_credentials"})
+            continue
+        task_tags = task["appTags"]
+        matches = [app for app in task_applications if application_matches_tags(app, task_tags)]
+        if len(matches) == 1:
+            application = matches[0]
+            results.append({
+                **task,
+                "status": "main" if application is main_application else "linked",
+                "application": application_binding_summary(application),
+            })
+        else:
+            results.append({
+                **task,
+                "status": "ambiguous_link" if matches else "missing_link",
+                "candidates": [
+                    application_binding_summary(app) for app in catalog.values() if application_matches_tags(app, task_tags)
+                ],
+            })
+
+    missing_ids = [application_id for application_id in reference_ids if application_id not in catalog]
+    configured = not missing_ids and all(task["status"] in {"main", "linked", "no_credentials"} for task in results)
+    validated = configured and all(task.get("application", {}).get("isValidated", True) for task in results)
+    return {
+        "status": "resolved" if configured else "unresolved_links",
+        "ready": validated,
+        "mainApplication": application_binding_summary(main_application),
+        "scopeApplicationIds": [main_id],
+        "missingReferencedApplicationIds": missing_ids,
+        "tasks": results,
+    }
+
+
+def application_binding_summary(application: dict) -> dict:
+    return {
+        "applicationId": application["id"],
+        "credentialName": application.get("credentialName"),
+        "applicationType": application.get("appType"),
+        "othersTags": application.get("othersTags") or {},
+        "referencedCredentialIds": application.get("referencedCredentialIds") or [],
+        "isValidated": bool(application.get("isValidated")),
+    }
+
+
+async def get_application_credentials_by_ids(ids: list[str], ctx: Context | None) -> dict[str, dict]:
+    credentials = {}
+    page_size = 50
+    for start in range(0, len(ids), page_size):
+        batch_ids = ids[start:start + page_size]
+        response = await utils.make_GET_API_call_to_CCow(
+            constants.URL_CREATE_APPLICATION,
+            ctx=ctx,
+            query_params={"ids": batch_ids, "page_size": len(batch_ids)},
+        )
+        if not isinstance(response, dict) or "error" in response:
+            raise LookupError("Could not load saved applications.")
+        credentials.update({
+            item["id"]: item for item in response.get("items", []) if item.get("id") in batch_ids
+        })
+    return credentials
+
+
 async def get_assessment_default_scope(assessment_id: str, ctx: Context | None) -> dict:
     try:
         assessment_id = str(UUID(assessment_id))

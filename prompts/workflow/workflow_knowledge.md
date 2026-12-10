@@ -49,6 +49,20 @@ Subtypes:
 - Pre-built Task: Triggers a predefined task
 - Existing Workflow: Invokes another saved workflow
 
+Set `action.asyncActionExecution` to `true` when the workflow should continue without waiting for the activity to finish. For example, use it to trigger a ticket-creation subworkflow in the background.
+
+```yaml
+action:
+  type: <<action_type>>
+  reference:
+    categoryId: <<category_id>>
+    desc: <<desc>>
+    displayable: <<displayable>>
+    id: <<id>>
+    inputs: <<inputs>>
+  asyncActionExecution: true
+```
+
 
 3. CONDITION NODE
 -----------------
@@ -76,6 +90,8 @@ it automatically triggers the associated system operation (like notifications).
 --------------------
 User-defined variables for storing and passing values between activities. They don't trigger 
 system operations, just hold data for your workflow logic.
+
+In variable activities, always quote the assigned `variableValue` as a YAML string, including numbers and booleans. Examples include `value: '0'`, `value: '1'`, and `value: 'true'`.
 
 Example - Variable:
 ---------------------------------------------------------
@@ -108,7 +124,7 @@ Activity:
           type: Text
           desc: The value to assign to the variable.
           dynamicTypeFrom: 
-          value: [[variable_value]]
+          value: '[[variable_value]]'
       tags:
         activityType:
           - VARIABLE
@@ -158,6 +174,7 @@ IMPORTANT
 ## Validate the workflow before creating it, mainly validating input & output mappings including formats & types and YAML structure
 ## All the placeholder <<>> this should be replace only with responses don't specify on your own, ex: input_name,input_desc,input_type, event_type,..etc
 ## Include all the field from input,output filed response of activity,event tools ex: options,resource,possible_values,..etc fields.
+## Copy each function's `tags` unchanged from `list_workflow_functions` to `action.reference.tags`, alongside `inputs` and `outputs`. Omit `null` tags.
 
 ## Don't Create any extra state, activity, event that not used anywhere in workflow.
 ## If the input field is required or optional is set to false, then it must not be left empty.
@@ -270,6 +287,7 @@ inputs:
 EXAMPLE
 --------------------
 expr: '{{Activity.<<activity_customlabel>>.ExtractedValue}} == "FALSE"'
+expr: '{{Variable.<<variable_name>>}} < 3'
 value: Assessment {{Event.<<event_customlabel>>.assessmentName}} has been completed.
 value: Form assigned with ID {{Activity.<<activity_customlabel>>.formAssignmentID}}.
 
