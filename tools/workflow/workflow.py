@@ -1,4 +1,5 @@
 import json
+import re
 import traceback
 import base64
 import asyncio
@@ -13,6 +14,13 @@ from mcpconfig.config import mcp
 
 from constants import constants
 from mcptypes import workflow_tools_type as vo
+from tools.workflow import blueprint_apply
+from tools.workflow import blueprint_inspect
+from tools.workflow import blueprint_prerequisites
+from tools.workflow import blueprint_readmes
+from tools.workflow import blueprint_scopes
+from tools.workflow import plan_inputs
+from tools.workflow import rule_lookup
 import yaml
 from fastmcp import Context
 
@@ -627,7 +635,7 @@ async def fetch_workflow_resource_data(resource: str, ctx: Context | None = None
         return "Facing internal error"
 
 @mcp.tool()
-async def create_workflow(workflow_yaml: str, ctx: Context | None = None) -> str:
+async def create_workflow(workflow_yaml: str, ctx: Context | None = None, readme_content: str | None = None) -> str:
     """
     Create a new workflow using YAML definition. Always display the workflow diagram. 
     Before creation confirm workflow name and creation with the user before executing this tool. 
@@ -668,6 +676,11 @@ async def create_workflow(workflow_yaml: str, ctx: Context | None = None) -> str
                     metadata = {}
                     parsed_yaml["metadata"] = metadata
                 metadata["tags"] = {"Channel": ["MCP_HOST"]}
+                # Add AI-generated README content
+                if readme_content:
+                    metadata["readMeContent"] = base64.b64encode(
+                        readme_content.encode("utf-8")
+                    ).decode("utf-8")
                 workflow_name = metadata.get("name") or ""
                 workflow_description = metadata.get("description") or ""
                 workflow_yaml = yaml.safe_dump(parsed_yaml, sort_keys=False)
@@ -687,12 +700,7 @@ async def create_workflow(workflow_yaml: str, ctx: Context | None = None) -> str
         logger.info(f"Workflow created successfully with ID: {workflow_id}")
 
         # Build UI URL
-        try:
-            base_host = constants.host.rstrip("/api") if hasattr(constants, "host") and isinstance(constants.host, str) else getattr(constants, "host", "")
-            ui_url = f"{base_host}/ui/workflow-config/{workflow_id}" if base_host else ""
-        except Exception:
-            ui_url = ""
-
+        ui_url = utils.get_workflow_config_ui_url(workflow_id) if workflow_id else ""
         logger.info(f"Workflow created URL : {ui_url}")
         
         # Create Workflow Specification 
@@ -801,6 +809,8 @@ async def list_workflows(ctx: Context | None = None) -> list | str:
         if "items" in output:
             for item in output["items"]:
                 utils.trimWorkflowDetails(item)
+                workflow_id = (item.get("status") or {}).get("id") or item.get("id") or ""
+                item["uiUrl"] = utils.get_workflow_config_ui_url(workflow_id) if workflow_id else ""
                 # utils.deleteKey(item,"domainId")
                 # utils.deleteKey(item,"orgId")
                 # utils.deleteKey(item,"groupId")
@@ -837,7 +847,10 @@ async def get_workflow_by_name(name: str, ctx: Context | None = None) -> dict | 
             for item in output["items"]:
                 utils.trimWorkflowDetails(item, True)
             if len(output["items"]) > 0:
-                return output["items"][0]
+                item = output["items"][0]
+                workflow_id = (item.get("status") or {}).get("id") or item.get("id") or ""
+                item["uiUrl"] = utils.get_workflow_config_ui_url(workflow_id) if workflow_id else ""
+                return item
             return "No workflow found with the given name"
         return "Facing internal error"
     except Exception as e:
@@ -860,6 +873,8 @@ async def fetch_workflow_details(id:str, ctx: Context | None = None) -> dict | s
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_workflow_details error: {}\n".format(output))
             return "Facing internal error"
+        if isinstance(output, dict):
+            output["uiUrl"] = utils.get_workflow_config_ui_url(id) if id else ""
         return output
     except Exception as e:
         logger.error(traceback.format_exc())
@@ -1225,3 +1240,423 @@ async def trigger_workflow(
         logger.error(traceback.format_exc())
         logger.error("trigger_workflow error: {}\n".format(e))
         return "Facing internal error"
+
+
+@mcp.tool(annotations=utils.tool_annotations("List Assessment Inputs", read_only = True))
+async def list_assessment_inputs(id: str, ctx: Context | None = None) -> dict:
+    """
+    Lists the inputs an assessment holds, as the platform stores them. Use it after add_assessment_input to confirm each input is there (add_assessment_input's own success message
+    is not proof) and before adding one, to see whether the key already exists.
+
+    Args:
+        id: The assessment's plan id (the `id` check_assessment_exist returns), copied exactly.
+
+    Returns:
+        success, plan_id, name and inputs: key, type, required, description, fileName (for a file) or value (any other type), and hasValue. A file's content is not returned.
+        success is false, with the error, when no assessment has that id.
+    """
+    try:
+        plan = await utils.make_API_call_to_CCow_and_get_response(f"{constants.URL_PLANS}/{id}", "GET", ctx=ctx)
+        return plan_inputs.describe(id, plan)
+    except Exception as e:
+        logger.error(traceback.format_exc())
+        return {"success": False, "error": f"Unexpected error listing the assessment inputs: {e}"}
+
+
+@mcp.tool(annotations=utils.tool_annotations("List Workflow Blueprints", read_only = True))
+async def list_workflow_blueprints(name: str = None, search: str = None, ctx: Context | None = None) -> dict | list | str:
+    """
+    Lists the workflow blueprints that can be used to create workflows. A blueprint is a folder of one workflow and the workflows it starts, not yet created in the tenant.
+
+    Without `name` it returns a SHORT list, one row per blueprint folder: folder, workflow (its name), description, and hasDefinition (false for folders that cannot be deployed
+    with create_workflow_from_blueprint). Use it to find a blueprint by purpose, and `search` to narrow it by words (every word must appear, any case) in the folder name,
+    workflow name or description, for example search="jira ticket". Then call inspect_workflow_blueprint(<folder>) to see the workflows it starts and what it needs.
+
+    With `name` it returns the FULL definition of that one folder (the workflow in config and the workflows it starts in config.subworkflow). That is very long (about 180,000
+    characters for the Jira chain): do not call it to look at a blueprint, use inspect_workflow_blueprint, and create_workflow_from_blueprint reads the definition itself. `name` is the
+    exact, case-sensitive folder name from the short list: it is not a search, so a keyword or a partial name returns nothing. An empty result for `name` does not mean no blueprint exists.
+
+    Args:
+        name: Exact folder name, to get that blueprint's full definition.
+        search: Words to narrow the short list.
+
+    Returns:
+        - A list of rows (no name), or the folder's definition (name), or an error message.
+    """
+    try:
+        logger.info("list_workflow_blueprints: \n")
+        params = {"name": name} if name else {"fields": "basic"}
+        output=await utils.make_API_call_to_CCow_and_get_response("/pc-api/v1/workflows",method="GET",request_body=params,ctx=ctx)
+        error = utils.build_structured_error(output, "list_workflow_blueprints")
+        if error:
+            logger.error(f"list_workflow_blueprints error: {output}\n")
+            return {"success": False, "error": error}
+        if name:
+            return output
+        if not isinstance(output, dict) or "items" not in output:
+            return {"success": False, "error": output}
+        return blueprint_inspect.summarize_listing(output, search)
+
+    except Exception as e:
+        logger.error(traceback.format_exc())
+        logger.error("list_workflow_blueprints error: {}\n".format(e))
+        return {"success": False, "error": f"Unexpected error list workflow blueprints: {e}"}
+
+
+def _plain(value):
+    return value.model_dump() if hasattr(value, "model_dump") else value
+
+
+async def _rule_place(name: str, ctx: Context | None) -> str:
+    """Where a rule is: "tenant", "catalog" (the platform publishes it when a workflow using it is created), "missing", or "unchecked" when a lookup failed."""
+    found = _plain(await fetch_workflow_rule(name, ctx))
+    if not isinstance(found, dict):
+        return "unchecked"
+    if any(r.get("name") == name for r in found.get("rules") or []):
+        return "tenant"
+    if found.get("error") and not str(found["error"]).startswith("No workflow rule returned"):
+        return "unchecked"
+    catalog = await utils.make_API_call_to_CCow_and_get_response(constants.URL_FETCH_RULES, method="GET", request_body={"name": name}, ctx=ctx)
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("items"), list):
+        return "unchecked"
+    return "catalog" if any((i.get("meta") or {}).get("name") == name for i in catalog["items"] if isinstance(i, dict)) else "missing"
+
+
+async def _tenant_events(ctx: Context | None) -> list[dict] | None:
+    try:
+        return blueprint_prerequisites.tenant_events(_plain(await list_workflow_events(ctx))) or None
+    except Exception:
+        return None
+
+
+async def _prerequisites_for(specs: dict[str, dict], ctx: Context | None) -> dict[str, dict]:
+    """What each workflow needs (events, rules, functions) against what the tenant has, with every lookup made once."""
+    needed = {name: blueprint_inspect.needs(spec) for name, spec in specs.items()}
+    events = await _tenant_events(ctx)
+    try:
+        functions = blueprint_prerequisites.tenant_functions(_plain(await list_workflow_functions(ctx))) or None if any(n["functions"] for n in needed.values()) else []
+    except Exception:
+        functions = None
+    names = sorted({r["name"] for n in needed.values() for r in n["rules"]})
+    gate = asyncio.Semaphore(5)
+
+    async def place(name: str):
+        async with gate:
+            try:
+                return name, await _rule_place(name, ctx)
+            except Exception:
+                return name, "unchecked"
+
+    places = dict(await asyncio.gather(*(place(n) for n in names)))
+    return {name: blueprint_prerequisites.check(spec, events, functions, places) for name, spec in specs.items()}
+
+
+async def _rule_app_types(name: str, ctx: Context | None) -> set[str] | None:
+    catalog = await utils.make_API_call_to_CCow_and_get_response(constants.URL_FETCH_RULES, method="GET", request_body={"name": name}, ctx=ctx)
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("items"), list):
+        return None
+    rule = next((i for i in catalog["items"] if isinstance(i, dict) and (i.get("meta") or {}).get("name") == name), None)
+    return blueprint_scopes.rule_app_types(rule) if rule else None
+
+
+async def _scope_found(name: str, ctx: Context | None) -> dict | None:
+    """{"types": the application types of the scope} when it exists, {"types": None} when it does not, None when a lookup failed."""
+    try:
+        from tools.applications import applications
+        listed = await applications.list_application_scopes(name=name, ctx=ctx)
+        if not isinstance(listed, dict) or not isinstance(listed.get("items"), list):
+            return None
+        scope = next((s for s in listed["items"] if s.get("name") == name), None)
+        if scope is None:
+            return {"types": None}
+        types: set[str] = set()
+        for application_id in scope.get("applications") or []:
+            found = await applications.list_applications(id=application_id, ctx=ctx)
+            rows = found.get("applications") if isinstance(found, dict) else None
+            if rows is None:
+                return None
+            types.update(blueprint_scopes.normalize(a.get("applicationType")) for a in rows)
+        return {"types": types}
+    except Exception:
+        return None
+
+
+async def _scope_checks_for(specs: dict[str, dict], ctx: Context | None) -> dict[str, dict]:
+    """For each workflow: the application types its rules need against the applications of the scope they run under, with every lookup made once."""
+    gate = asyncio.Semaphore(5)
+
+    async def guarded(lookup, name):
+        async with gate:
+            try:
+                return name, await lookup(name, ctx)
+            except Exception:
+                return name, None
+
+    rule_names = sorted({r["name"] for spec in specs.values() for r in blueprint_inspect.needs(spec)["rules"]})
+    scope_names = sorted({scope for spec in specs.values() for scope in blueprint_inspect.app_scopes(spec)})
+    rule_types = dict(await asyncio.gather(*(guarded(_rule_app_types, n) for n in rule_names)))
+    scopes = dict(await asyncio.gather(*(guarded(_scope_found, n) for n in scope_names)))
+    return {name: blueprint_scopes.check(spec, rule_types, scopes) for name, spec in specs.items()}
+
+
+@mcp.tool(annotations=utils.tool_annotations("Find Rule By Name", read_only = True))
+async def find_rule_by_name(name: str, ctx: Context | None = None) -> dict:
+    """
+    Looks up ONE rule by its exact name in everything the platform holds: the rules published in the tenant and the rule catalog, whether or not the rule is tagged for
+    discovery. Use it when a rule is named explicitly (by the requirement, a blueprint or a person) and get_rules_summary does not list it. To find rules by what they do, use
+    get_rules_summary: it lists only the rules tagged for discovery.
+
+    Returns success (false when the rule is in neither place), name and where: "tenant" (published), "catalog" (published by the platform when a workflow that uses it is
+    created), "missing", or "unchecked" when a lookup failed. When found it also returns what the two services hold about the rule: purpose, description, appTypes (the
+    application types the rule and its tasks need, lower case, `nocredapp` needs no credential), discoverable (whether get_rules_summary lists it; null for a rule found only in
+    the tenant), catalogScope ("global" for a rule the platform publishes, "local" for one made in this environment), unvetted (true for a local rule with no README: it was made here, not
+    published by the platform, and nothing documents what it outputs, so it is never adopted as an existing rule), inputs ({name, type, required}), outputs ({name, type, description}) and readme (the README text, or null when the rule has none: many rules do not).
+    lookupFailed names a service ("tenant" or "catalog") that could not be read: what only it holds, for example the README, is then unknown, not absent. Call the tool again.
+    """
+    tenant = await utils.make_GET_API_call_to_CCow(constants.URL_WORKFLOW_PREBUILD_RULES, ctx, query_params={"name": name})
+    catalog = await utils.make_API_call_to_CCow_and_get_response(constants.URL_FETCH_RULES, method="GET", request_body={"name": name, "include_read_me": "true"}, ctx=ctx)
+    rows = lambda response: response.get("items") if isinstance(response, dict) else None
+    return rule_lookup.describe(name, rows(tenant), rows(catalog))
+
+
+MAX_BATCH_LOOKUP = 20
+
+
+@mcp.tool(annotations=utils.tool_annotations("Find Rules By Name", read_only = True))
+async def find_rules_by_name(names: list[str], ctx: Context | None = None) -> dict:
+    """
+    Looks up SEVERAL rules by exact name in one call (at most 20), each exactly as find_rule_by_name does. Use it to look up every rule you picked at once instead of one call per rule.
+
+    Returns rules: {name: the find_rule_by_name result for that name}. A name that is in neither the tenant nor the catalog has success false and where "missing"; where "unchecked" or a
+    non-empty lookupFailed means a service could not be read for that rule: look it up again alone.
+    """
+    wanted = list(dict.fromkeys(n.strip() for n in names if isinstance(n, str) and n.strip()))
+    if not wanted:
+        return {"success": False, "error": "Give at least one rule name."}
+    gate = asyncio.Semaphore(4)
+
+    async def one(name: str):
+        async with gate:
+            try:
+                return name, await find_rule_by_name(name, ctx)
+            except Exception as e:
+                logger.error(traceback.format_exc())
+                return name, {"success": False, "name": name, "where": "unchecked", "error": str(e)}
+
+    found = dict(await asyncio.gather(*(one(n) for n in wanted[:MAX_BATCH_LOOKUP])))
+    result: dict = {"success": True, "rules": found}
+    if len(wanted) > MAX_BATCH_LOOKUP:
+        result["notLookedUp"] = wanted[MAX_BATCH_LOOKUP:]
+    return result
+
+
+async def _blueprint_call(params: dict, ctx: Context | None):
+    return await utils.make_API_call_to_CCow_and_get_response("/pc-api/v1/workflows", method="GET", request_body=params, ctx=ctx)
+
+
+async def _rule_readmes(names: list[str], ctx: Context | None) -> dict[str, str | None]:
+    """Per rule: its README, "" when it has none, None when the lookup failed."""
+    gate = asyncio.Semaphore(5)
+
+    async def one(name):
+        async with gate:
+            try:
+                found = await utils.make_API_call_to_CCow_and_get_response(constants.URL_FETCH_RULES, method="GET", request_body={"name": name, "include_read_me": "true"}, ctx=ctx)
+            except Exception:
+                return name, None
+        rows = found.get("items") if isinstance(found, dict) else None
+        return name, None if rows is None else rule_lookup.readme_of(name, rows) or ""
+
+    return dict(await asyncio.gather(*(one(n) for n in names)))
+
+
+@mcp.tool(annotations=utils.tool_annotations("Inspect Workflow Blueprint", read_only = True))
+async def inspect_workflow_blueprint(name: str, find: list[str] | None = None, include_literals: bool = False, activities: list[str] | None = None, check_tenant: bool = False, include_rule_readmes: bool = False, brief: bool = False, ctx: Context | None = None) -> dict:
+    """
+    Reads a workflow blueprint, and every workflow it starts, and reports what must be rebound before the workflow is created for a new use case. Changes nothing.
+
+    Args:
+        name: Name of the blueprint folder, which is the key of the item in list_workflow_blueprints (not the name of a workflow inside it).
+        find: Optional strings (for example an assessment or evidence name from the blueprint) to locate in every value of every workflow in the blueprint.
+        include_literals: Also list every input that has a fixed value instead of being mapped from an earlier node.
+        check_tenant: Also look up, on the platform, every event, rule and function each workflow needs (prerequisites per workflow, and prerequisitesMissing for the whole blueprint).
+            Do this before asking anyone about anything missing. A rule that is not in the tenant but is in the catalog is published by the platform when the workflow is created.
+            It also compares the application types the rules need with the applications of the application scope they run under (applicationScope per workflow): the blueprint's own
+            scope belongs to another use case, and a scope that is missing or lacks an application for a rule's type is reported in prerequisitesMissing.
+        include_rule_readmes: Also return the README of every rule the workflows run (ruleReadmes: per rule, the workflows that use it and its README text; rulesWithoutReadme: rules that
+            have none; ruleReadmesUnchecked: rules whose README could not be read, so it is unknown, not absent). A README can say which columns its input evidence must contain.
+            Use it when the evidence that triggers the workflow is being designed. The result is large: leave it off otherwise.
+        brief: Leave out what only the person who creates the workflow needs: each workflow's templates and assessmentInputsRead, and the sample text of assessmentInputs. The result is about half
+            the size. Use it when designing; call again without it when creating the workflow, which needs the samples.
+        activities: Activity or condition labels whose inputs to list in full (inputDetails): each input's description, type, options, current value, whether it is optional,
+            where it is mapped from, and whether it can be set. Use it on the activities whose description says they take a value that depends on the use case.
+
+    Returns:
+        - chain.order: workflow names in the order they must be created; a workflow that starts others comes after them.
+        - chain.missing / chain.cycle: workflows the blueprint starts that are not in it, or the loop of workflows that start each other.
+        - workflows[name]: triggers (start events with the quoted values in their filter), workflows (the `Workflow` activities: child name, id, start event, async),
+          fixedFiles (files uploaded with the blueprint), templates (descriptions carrying a structure the user's file must follow),
+          appScopes, conditionLiterals, and occurrences for `find`.
+        - workflows[name].requiredInputsUnset: every required input that holds no value, no uploaded file and no mapping from an earlier step (activity, rule, input, type, description,
+          settable). Go through each one before creating the workflow. A rule may default some of them (its log and config files), which is not known from here.
+        - assessmentInputs: every assessment input the chain reads (the rule FetchAssessmentInput), one entry per name: inputName, readBy (workflow and activity) and sample (the activity's description
+          when it carries a sample of the content). Each one must be added to the assessment the start event filters on before the workflow can run; workflows[name].assessmentInputsRead is the same per workflow.
+        - workflows[name].mappingIssues: inputs taken from an earlier step that the step cannot supply (activity not in the workflow, field it does not declare, event field not named).
+        The id of a workflow started by another is the id create_workflow returned for it in the tenant, and is set only after it exists: the ids in a
+        blueprint belong to the tenant that made it, and a wrong id is accepted when the parent is created and fails when it runs.
+    """
+    try:
+        output = await _blueprint_call({"name": name}, ctx)
+        if not isinstance(output, dict) or "items" not in output:
+            return {"success": False, "error": output}
+        entry = blueprint_inspect.blueprint_named(output, name)
+        if entry is None:
+            known = blueprint_inspect.names_in(await _blueprint_call({"fields": "basic"}, ctx))
+            return {"success": False, "error": f"No workflow blueprint named '{name}'.", "available": known}
+        root, library = blueprint_inspect.library_of(entry)
+        if root is None:
+            return {"success": False, "error": f"The blueprint '{name}' has no workflow definition (config)."}
+        chain = blueprint_inspect.chain_of(root, library)
+        report = {
+            "success": True,
+            "chain": chain,
+            "workflows": {n: blueprint_inspect.inspect(d, find, include_literals, activities) for n, d in library.items()},
+        }
+        report["assessmentInputs"] = blueprint_inspect.chain_assessment_inputs(report["workflows"])
+        if check_tenant:
+            checked = await _prerequisites_for({n: d.get("spec") or {} for n, d in library.items()}, ctx)
+            for n, result in checked.items():
+                report["workflows"][n]["prerequisites"] = blueprint_prerequisites.summarize(result)
+            scoped = await _scope_checks_for({n: d.get("spec") or {} for n, d in library.items()}, ctx)
+            for n, result in scoped.items():
+                report["workflows"][n]["applicationScope"] = result["scopes"]
+            report["prerequisitesMissing"] = [f"{n}: {m}" for n, r in checked.items() for m in r["missing"]] + [f"{n}: {m}" for n, r in scoped.items() for m in r["missing"]]
+            report["prerequisitesUnchecked"] = sorted({u for r in checked.values() for u in r["unchecked"]} | {u for r in scoped.values() for u in r["unchecked"]})
+        if include_rule_readmes:
+            specs = {n: d.get("spec") or {} for n, d in library.items()}
+            report.update(blueprint_readmes.collect(specs, await _rule_readmes(blueprint_readmes.rule_names(specs), ctx)))
+        return blueprint_inspect.brief(report) if brief else report
+    except Exception as e:
+        logger.error(traceback.format_exc())
+        return {"success": False, "error": f"Unexpected error inspecting workflow blueprint: {e}"}
+
+
+async def _workflow_name_taken(name: str, ctx: Context | None) -> bool | None:
+    found = await get_workflow_by_name(name, ctx)
+    if isinstance(found, dict):
+        return True
+    return False if found == "No workflow found with the given name" else None
+
+
+async def _unknown_children(started: list[dict], ctx: Context | None) -> list[str]:
+    """The workflows it starts whose id is not the id of a workflow with that name in this tenant."""
+    problems = []
+    for child in {(c["id"], c["name"]): c for c in started}.values():
+        found = await fetch_workflow_details(child["id"], ctx)
+        actual = (found.get("metadata") or {}).get("name") if isinstance(found, dict) else None
+        if actual != child["name"]:
+            what = "no workflow has that id" if actual is None else f"that id is the workflow '{actual}'"
+            problems.append(f"'{child['name']}' was given the id {child['id']}, but {what}")
+    return problems
+
+
+@mcp.tool(annotations=utils.tool_annotations("Create Workflow From Blueprint", read_only = False))
+async def create_workflow_from_blueprint(
+    name: str,
+    workflow: str | None = None,
+    new_name: str | None = None,
+    replacements: list[dict] | None = None,
+    children: dict[str, dict] | None = None,
+    files: list[dict] | None = None,
+    keep_files: list[str] | None = None,
+    set_inputs: list[dict] | None = None,
+    kept_inputs: list[dict] | None = None,
+    check_prerequisites: bool = True,
+    check_application_scope: bool = True,
+    dry_run: bool = True,
+    readme_content: str | None = None,
+    ctx: Context | None = None,
+) -> dict:
+    """
+    Creates one workflow of a blueprint for a new use case, changing only what is listed here and nothing else, so the definition is never retyped.
+    Call it first with dry_run=True (the default): it creates nothing and reports what would change and what is still missing. Create with dry_run=False only
+    after the user has confirmed, and only when `ready` is true. Create the workflows of inspect_workflow_blueprint's chain.order one by one, children first.
+
+    Args:
+        name: Name of the blueprint folder (the key in list_workflow_blueprints).
+        workflow: Name of the workflow inside the blueprint to create; omit for the blueprint's own (top-level) workflow.
+        new_name: Name to create it under; omit to keep the blueprint's name. A workflow with that name must not exist.
+        replacements: [{"from": "<text in the blueprint>", "to": "<new text>", "optional": false}]. Replaces the text inside every value (never ids or types).
+            A "from" that is not found is an error unless optional. Use the quoted values inspect_workflow_blueprint reports (for example the whole start-event filter).
+        children: {"<name of a workflow it starts, as in the blueprint>": {"id": "<id of that workflow in this tenant>", "name": "<its new name>", "displayable": "<optional>"}}.
+            Every workflow it starts must be listed; the id is the one create_workflow_from_blueprint or create_workflow returned for it, or the id of the existing workflow adopted.
+            Each id is checked against the tenant: it must be the id of a workflow with that name, so an id made up for a rehearsal makes `ready` false.
+        files: [{"activity": "<activity label>", "input": "<input name>", "value": "<hash of the uploaded file>", "fileName": "<optional>"}] for a file the blueprint uploaded, and for a required file
+            input that has no file yet (requiredInputsUnset lists it with settable false). Not for a file taken from an earlier step.
+        keep_files: activity labels whose uploaded file is deliberately kept as the blueprint has it.
+        set_inputs: [{"activity": "<activity label>", "input": "<input name>", "value": <value>}] sets an input that is not taken from another step, including one that has no value yet.
+            The value must fit the input's type: Boolean true or false, Number a number, DropDown one of its options, TextArray a list or comma-separated text. Files go in `files`.
+        kept_inputs: [{"rule": "<rule name>", "input": "<input name>", "reason": "<why it stays empty>", "activity": "<optional: only that activity>"}]. Every required input that is still
+            empty (requiredInputsUnset) must be set with set_inputs, given its file with files, or listed here with the reason it is left empty on purpose (for example a log file the rule
+            supplies, or a file an earlier rule in the same run generates). Until each one is decided, `ready` is false and `problems` names it.
+        check_prerequisites: look up on the platform the events, rules and functions the workflow needs (prerequisites). A missing custom event, function, or a rule that is in neither
+            the tenant nor the catalog is a problem; a rule only in the catalog is published by the platform when the workflow is created. Leave it on.
+        check_application_scope: check that the application scope the workflow's rules run under (after your replacements) exists and holds an application of every type the rules and their tasks
+            need. A workflow is created without this being checked and fails when it runs, so a missing or too small scope is a problem. Turn it off only when the user says the scope is right.
+        dry_run: true to only report.
+
+    Returns:
+        ready (nothing missing), problems, eventsRebound (custom events pointed at this tenant's own event of the same name, with the id each had), inputsSet (what each input was and now is), pendingChildren (started workflows without an id yet), unresolvedFiles (uploaded files neither replaced nor kept),
+        leftovers (replaced text still present), replacements (with how many places and where), workflowsStarted, files, nameTaken, and when created: created.id.
+        requiredInputsUnset: inputs that are required and have no value, no uploaded file and no mapping, after everything above was applied (a rule may default some of them: decide each one,
+        set it with set_inputs or files, or say why it stays). mappingIssues: inputs taken from an earlier step that its source cannot supply. Neither changes `ready`.
+    """
+    try:
+        output = await _blueprint_call({"name": name}, ctx)
+        if not isinstance(output, dict) or "items" not in output:
+            return {"success": False, "error": output}
+        entry = blueprint_inspect.blueprint_named(output, name)
+        if entry is None:
+            return {"success": False, "error": f"No workflow blueprint named '{name}'.", "available": blueprint_inspect.names_in(output)}
+        root, library = blueprint_inspect.library_of(entry)
+        if root is None:
+            return {"success": False, "error": f"The blueprint '{name}' has no workflow definition (config)."}
+        target = workflow or (root.get("metadata") or {}).get("name")
+        if target not in library:
+            return {"success": False, "error": f"The blueprint '{name}' has no workflow named '{target}'.", "available": sorted(library)}
+
+        result = blueprint_apply.apply(library[target], new_name, replacements, children, files, keep_files, set_inputs, kept_inputs or [])
+        result["problems"].extend(await _unknown_children(result["workflowsStarted"], ctx))
+        result["eventsRebound"] = blueprint_apply.bind_events(result["doc"], await _tenant_events(ctx) or [])
+        if check_prerequisites:
+            prerequisites = (await _prerequisites_for({result["name"]: library[target].get("spec") or {}}, ctx))[result["name"]]
+            result["prerequisites"] = blueprint_prerequisites.summarize(prerequisites)
+            result["problems"].extend(prerequisites["missing"])
+        if check_application_scope:
+            scoped = (await _scope_checks_for({result["name"]: result["doc"].get("spec") or {}}, ctx))[result["name"]]
+            result["applicationScope"] = scoped["scopes"]
+            result["problems"].extend(scoped["missing"])
+            if scoped["unchecked"]:
+                result["applicationScopeUnchecked"] = scoped["unchecked"]
+        taken = await _workflow_name_taken(result["name"], ctx)
+        if taken:
+            result["problems"].append(f"a workflow named '{result['name']}' already exists")
+        elif taken is None:
+            result["problems"].append(f"could not check whether a workflow named '{result['name']}' already exists")
+        result["ready"] = result["ready"] and taken is False and not result["problems"]
+        report = {k: v for k, v in result.items() if k != "doc"}
+        report["nameTaken"] = taken
+
+        if dry_run:
+            return {"success": True, "dryRun": True, **report}
+        if not result["ready"]:
+            return {"success": False, "dryRun": False, "error": "Nothing was created: the workflow is not ready.", **report}
+
+        message = await create_workflow(blueprint_apply.to_yaml(result["doc"]), ctx, readme_content=readme_content)
+        created = re.search(r"\(ID: ([0-9a-fA-F-]{36})\)", message) if isinstance(message, str) else None
+        if not created:
+            return {"success": False, "dryRun": False, "error": message, **report}
+        return {"success": True, "dryRun": False, "created": {"id": created.group(1), "name": result["name"], "message": message}, **report}
+    except Exception as e:
+        logger.error(traceback.format_exc())
+        return {"success": False, "error": f"Unexpected error creating the workflow from the blueprint: {e}"}

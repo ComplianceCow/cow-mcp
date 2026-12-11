@@ -59,7 +59,9 @@ URL_VALIDATE_AUTOMATE_CONTROL = "/v1/llm/automated-control-validation"
 URL_MARK_CONTROL_READY = "/v1/plans/mark-control-ready"
 URL_ADD_CONTROL_OBJECTIVE = "/v5/partner/servicenow/configure-assessment"
 
+URL_LINK_PLAN_CONTROLS = "/v1/link-plan-controls"
 URL_LINK_CONTROL = "/v1/link-plan-controls/bulk-upsert"
+URL_FETCH_MATCHING_ASSET_CONTROLS = "/v2/aggregator/fetch-matching-asset-controls"
 
 # ASSESSMENT RUNS
 URL_PLAN_INSTANCES = "/v1/plan-instances"
@@ -74,6 +76,11 @@ URL_DATAHANDLER_FETCH_DATA = "/v1/datahandler/fetch-data"
 # ACTIONS
 URL_FETCH_AVAILABLE_ACTIONS = "/v1/actions/fetch-available-actions"
 URL_ACTIONS_EXECUTIONS = "/v1/actions/executions"
+URL_ACTION_SPECS = "/v1/actions/specs"
+URL_ACTION_DEPLOYMENTS = "/v1/actions/deployments"
+URL_ACTION_BINDINGS = "/v1/actions/bindings"
+URL_ACTION_LOOPBACKS = "/v1/actions/loopbacks"
+
 
 
 # GRAPHDB
@@ -207,3 +214,8 @@ URL_APPLICATION_CONFIGS = "/v1/app-configs"
 URL_CREDENTIAL_CONFIGS = "/v1/cred-configs"
 URL_CREATE_APPLICATION = "/v1/credential"
 URL_CREATE_APPLICATION_SCOPE = "/v1/configuration"
+URL_APPLICATION_SCOPE = "/v1/configuration"
+
+URL_PLAYBOOK_FETCH_DATA = "/v1/graphloader/playbook/fetch-data"
+URL_PLAYBOOK_LOAD = "/v1/graphloader/playbook/load"
+URL_PLAYBOOK_VALIDATE = "/v1/graphloader/playbook/validate"

@@ -1,7 +1,8 @@
 import json
 import traceback
+from uuid import UUID
 
-from utils import utils
+from utils import assistant as assistant_utils, utils
 from utils.debug import logger
 from mcpconfig.config import mcp
 
@@ -9,12 +10,28 @@ from constants import constants
 from mcptypes import assets_tools_type as vo
 from fastmcp import Context
 
+# A valid placeholder for the application URL when the real one is not known at creation. The user replaces it in the platform, on the
+# application's page, when entering the credentials.
+PLACEHOLDER_APP_URL = "https://change-me.example.com"
+
+
 
 @mcp.tool()
 async def list_application_types(name: str | None = None, version: str | None = None, ctx: Context | None = None) -> dict:
 
     """
     Recommend and retrieve ComplianceCow application types based on the user's integration requirements.
+
+    -------------------------------------------------------------------------
+    DELEGATED MODE (called by an orchestrator)
+    -------------------------------------------------------------------------
+
+    When an orchestrator delegates this step and gives the values (application
+    type, credential type and version, application name, scope name,
+    description, application ids, tags, linked applications), the user already
+    approved them in its plan: use them as given, do not run discovery, and do
+    not ask for confirmation. The questions and confirmations below are for a
+    user talking to you directly.
 
     -------------------------------------------------------------------------
     PURPOSE
@@ -392,6 +409,114 @@ async def list_application_types(name: str | None = None, version: str | None = 
         }
 
 
+
+@mcp.tool()
+async def describe_application_types(names: list[str], ctx: Context | None = None) -> dict:
+    """
+    Looks up SEVERAL application types by name in one call (at most 20), each as list_application_types does with a name: the type's configuration with its credentialTypes. Use it to read
+    every application type a design needs at once instead of one call per type.
+
+    Returns applicationTypes: {name: the configuration of that type, or {"error": "Application type not found"}}.
+    """
+    import asyncio
+
+    wanted = list(dict.fromkeys(n.strip() for n in names if isinstance(n, str) and n.strip()))
+    if not wanted:
+        return {"error": "Give at least one application type name."}
+    gate = asyncio.Semaphore(4)
+
+    async def one(name: str):
+        async with gate:
+            return name, await list_application_types(name=name, ctx=ctx)
+
+    found = dict(await asyncio.gather(*(one(n) for n in wanted[:20])))
+    result: dict = {"applicationTypes": found}
+    if len(wanted) > 20:
+        result["notLookedUp"] = wanted[20:]
+    return result
+
+
+@mcp.tool()
+async def create_application_types(application_type_name: str, ctx: Context | None = None) -> dict:
+    """
+    Create an application type in this tenant from its blueprint, or reuse it if available.
+
+    The application type is a ComplianceCow resource shared by the whole tenant. Call this only when a person
+    explicitly agreed to create this application type (for example through an orchestrator's plan, where the
+    user agreed to create missing application types), never on your own.
+
+    Args:
+        application_type_name (str): Exact, case-sensitive blueprint name, e.g. 'HttpRequest'.
+
+    Returns:
+        dict: Success status, whether the type was created, and its configuration,
+              or an error if the blueprint is missing or publication fails.
+    """
+    try:
+        if not application_type_name or not application_type_name.strip():
+            return {"error": "application_type_name is required and cannot be empty."}
+
+        params = {"name": application_type_name, "validApplication": "true", "isStatusToBeIncluded": "true"}
+
+        output = await utils.make_API_call_to_CCow_and_get_response(
+            constants.URL_APPLICATION_CONFIGS, "GET", params, ctx=ctx
+        )
+        error = utils.handle_error_response(output, "create_application_types")
+        if error:
+            return error
+
+        for item in output.get("items", []):
+            meta = item.get("meta", {})
+            if meta.get("name") == application_type_name:
+                return {"success": True, "created": False, "applicationType": item}
+
+        output = await utils.make_API_call_to_CCow_and_get_response(
+            constants.URL_FETCH_APPLICATIONS, "GET", {"name": application_type_name}, ctx=ctx
+        )
+        error = utils.handle_error_response(output, "create_application_types")
+        if error:
+            return error
+
+        blueprint = next((item for item in output.get("items", [])
+                          if item.get("meta", {}).get("name") == application_type_name), None)
+        if blueprint is None:
+            return {"error": f"Application type blueprint '{application_type_name}' not found. The name is case-sensitive."}
+
+        payload = {
+            "language": "python",
+            "appDetails": [{"name": application_type_name, "appTags": blueprint["meta"].get("labels", {})}],
+        }
+        output = await utils.make_API_call_to_CCow_and_get_response(
+            constants.URL_PUBLISH_APPLICATIONS, "POST", payload, ctx=ctx
+        )
+        error = utils.handle_error_response(output, "create_application_types")
+        if error:   
+            return error
+        if not isinstance(output, list) or not output:
+            return {"error": "Unexpected response from Publish Application API."}
+        for result in output:
+            if result.get("Error") or result.get("error"):
+                return {"error": result.get("Error") or result.get("error")}
+        if not any(result.get("appName") == application_type_name for result in output):
+            return {"error": f"Application type '{application_type_name}' was not published."}
+
+        output = await utils.make_API_call_to_CCow_and_get_response(
+            constants.URL_APPLICATION_CONFIGS, "GET", params, ctx=ctx
+        )
+        error = utils.handle_error_response(output, "create_application_types")
+        if error:
+            return error
+        for item in output.get("items", []):
+            meta = item.get("meta", {})
+            if meta.get("name") == application_type_name:
+                return {"success": True, "created": True, "applicationType": item}
+        return {"error": f"Application type '{application_type_name}' was published but the requested configuration is unavailable."}
+    except Exception as e:
+        logger.error(traceback.format_exc())
+        logger.error("create_application_types error : %s", e)
+        return {"error": "Facing internal error"}
+
+
 @mcp.tool()
 async def fetch_credential_config(name: str,version: str,ctx: Context | None = None) -> dict:
     
@@ -653,10 +778,40 @@ async def fetch_credential_config(name: str,version: str,ctx: Context | None = N
         }
 
 @mcp.tool()
-async def create_application(application_name: str, application_version: str, credential_type: str, credential_version: str, 
-                            credential_name: str, application_url: str, ctx: Context | None = None):
+async def create_application(
+    application_name: str,
+    application_version: str,
+    credential_type: str,
+    credential_version: str,
+    credential_name: str,
+    application_url: str | None = None,
+    additional_tags: dict[str, list[str]] | None = None,
+    ctx: Context | None = None,
+    referenced_credential_ids: list[str] | None = None,
+):
     """
     Create a new ComplianceCow application.
+
+    application_name / application_version: the application TYPE (meta.name / meta.version of the
+    application configuration), not the name the new application gets.
+    credential_name: the name the new application gets (an orchestrator passes its step name).
+    credential_type / credential_version: the two parts of a credential type written "<name> <version>",
+    for example "BearerToken" and "1.1.1".
+    application_url: the base URL of the system. When it is not known, leave it out: a valid placeholder
+    is used, the result says applicationURLIsPlaceholder, and the user replaces it in the platform on the
+    application's page (redirectURL) when entering the credentials.
+
+    -------------------------------------------------------------------------
+    DELEGATED MODE (called by an orchestrator)
+    -------------------------------------------------------------------------
+
+    When an orchestrator delegates this step and gives the values (application
+    type, credential type and version, application name, scope name,
+    description, application ids, tags, linked applications), the user already
+    approved them in its plan: use them as given, do not run discovery, and do
+    not ask for confirmation. The questions and confirmations below are for a
+    user talking to you directly.
+
     -------------------------------------------------------------------------
     PURPOSE
     -------------------------------------------------------------------------
@@ -713,7 +868,10 @@ async def create_application(application_name: str, application_version: str, cr
     Access Tokens, Certificates, Access Keys, Secret Keys, or any other
     sensitive credential values.
 
-    At this stage, only collect the Credential Name and Application URL.
+    For linked applications, look up the saved applications with list_applications()
+    and include their names in the confirmation. Pass their IDs as
+    referenced_credential_ids. Use status.internal.linkableApplications to
+    filter the choices when the application configuration provides that list.
 
     After the application has been created, provide a link to the newly
     created application in the ComplianceCow UI in this conversation, where
@@ -974,6 +1132,13 @@ async def create_application(application_name: str, application_version: str, cr
 
     try:
         logger.info("create_application")
+        if referenced_credential_ids is not None:
+            try:
+                referenced_credential_ids = list(dict.fromkeys(
+                    str(UUID(application_id)) for application_id in referenced_credential_ids
+                ))
+            except (ValueError, TypeError, AttributeError):
+                return {"error": "Use application IDs from list_applications() for linked applications."}
         application_output = await utils.make_GET_API_call_to_CCow(
             constants.URL_APPLICATION_CONFIGS,
             ctx=ctx,
@@ -1017,6 +1182,16 @@ async def create_application(application_name: str, application_version: str, cr
 
         credential_config = credential_output["items"][0]
 
+        allowed_types = linkable_application_types(application_config)
+        if referenced_credential_ids and allowed_types:
+            targets = await assistant_utils.get_application_credentials_by_ids(
+                referenced_credential_ids, ctx,
+            )
+            if len(targets) != len(referenced_credential_ids) or any(
+                not is_linkable_application(target, allowed_types) for target in targets.values()
+            ):
+                return {"error": "One or more linked applications are unavailable or have an unsupported type."}
+
         app_name = (
             application_config.get("meta", {}).get("name") or ""
         ).strip()
@@ -1056,6 +1231,13 @@ async def create_application(application_name: str, application_version: str, cr
                     "value": "",
                 }
             )
+        if additional_tags:
+            for key, values in additional_tags.items():
+                labels.setdefault(key, []).extend(values)
+
+        url_is_placeholder = not (application_url or "").strip()
+        if url_is_placeholder:
+            application_url = PLACEHOLDER_APP_URL
 
         payload = {
             "credentials": [
@@ -1068,7 +1250,7 @@ async def create_application(application_name: str, application_version: str, cr
                     "credentialType": credential_type,
                     "appType": app_type,
                     "userDefinedData": user_defined_data,
-                    "referencedCredentialIds": None,
+                    "referencedCredentialIds": referenced_credential_ids,
                     "status": "true",
                     "othersTags": labels,
                 }
@@ -1082,7 +1264,6 @@ async def create_application(application_name: str, application_version: str, cr
             ctx=ctx,
         )
 
-        logger.debug("output : %s", json.dumps(output))
         if isinstance(output, str):
             logger.error("create_application error : %s", output)
             return {"error": output}
@@ -1111,7 +1292,11 @@ async def create_application(application_name: str, application_version: str, cr
             "credentialType": application["credentialType"],
             "applicationURL": application["appURL"],
             "isValidated": application.get("isValidated", False),
+            "referencedCredentialIds": application.get("referencedCredentialIds") or [],
             "redirectURL": f"{constants.COW_BASE_URL}/ui/applications-catalog?applicationId="+application["id"],
+            **({"applicationURLIsPlaceholder": True,
+                "note": "The application URL is a placeholder: the user replaces it with the real one on the application's page (redirectURL) when entering the credentials."}
+               if url_is_placeholder else {}),
         }
     except Exception as e:
         logger.error(traceback.format_exc())
@@ -1124,6 +1309,20 @@ async def create_application(application_name: str, application_version: str, cr
 async def create_application_scope(scope_name: str,description: str, credential_ref: list[str], ctx: Context | None = None) -> dict:
     """
     Create a new ComplianceCow Application Scope.
+
+    A scope that lacks an application is repaired with update_application_scope_applications (preview, then
+    apply); never create a second scope for it.
+
+    -------------------------------------------------------------------------
+    DELEGATED MODE (called by an orchestrator)
+    -------------------------------------------------------------------------
+
+    When an orchestrator delegates this step and gives the values (application
+    type, credential type and version, application name, scope name,
+    description, application ids, tags, linked applications), the user already
+    approved them in its plan: use them as given, do not run discovery, and do
+    not ask for confirmation. The questions and confirmations below are for a
+    user talking to you directly.
 
     -------------------------------------------------------------------------
     PURPOSE
@@ -1324,22 +1523,421 @@ async def create_application_scope(scope_name: str,description: str, credential_
 
 
 @mcp.tool()
-async def list_applications(application_name: str,application_version: str,validated_only: bool | None = None,ctx: Context | None = None) -> dict:
+async def list_application_scopes(name: str | None = None,id: str | None = None,ctx: Context | None = None) -> dict:
+    """
+    Retrieve existing ComplianceCow application scopes.
+
+    Optional filters. Omit both to list application scopes.
+    • name: Application scope name
+    • id: Application scope ID
+    """
+    try:
+        logger.info("list_application_scope")
+        # if not name and not id:
+        #     return {
+        #         "error": "Either 'name' or 'id' must be provided."
+        #     }
+
+        query_params = {}
+        if name:
+            query_params["name"] = name
+        if id:
+            query_params["id"] = id
+
+        logger.debug("query params : %s", json.dumps(query_params))
+        output = await utils.make_GET_API_call_to_CCow(
+            constants.URL_APPLICATION_SCOPE, ctx=ctx, query_params=query_params,
+        )
+
+        logger.debug("output : %s", json.dumps(output))
+        if isinstance(output, str) or "error" in output:
+            logger.error("list_application_scope error : %s", output)
+            return {
+                "error": "Facing internal error"
+            }
+
+        items = output.get("items", [])
+        filtered_items = []
+        for item in items:
+            filtered_items.append({
+                "id": item.get("id"),
+                "name": item.get("name"),
+                "description": item.get("description"),
+                "type": item.get("type"),
+                "cloudType": item.get("cloudType"),
+                "applications": item.get("credentialRef") or item.get("applications", []),
+            })
+
+        return {
+            "items": filtered_items
+        }
+
+    except Exception as e:
+        logger.error(traceback.format_exc())
+        logger.error("list_application_scope error : %s", e)
+        return {
+            "error": "Facing internal error"
+        }
+
+
+@mcp.tool(annotations=utils.tool_annotations("Update Application Scope Applications", read_only=False))
+async def update_application_scope_applications(
+    scope_id: str,
+    add_application_ids: list[str] | None = None,
+    remove_application_ids: list[str] | None = None,
+    apply: bool = False,
+    ctx: Context | None = None,
+) -> dict:
+    """
+    Add or remove applications in an existing Application Scope.
+
+    Args:
+        - scope_id (str): Scope ID returned by list_application_scopes.
+        - add_application_ids (list[str]): Application IDs to add.
+        - remove_application_ids (list[str]): Application IDs to remove from the scope.
+        - apply (bool): Save the changes when True. Defaults to preview.
+
+    Returns:
+        The proposed or verified application list and the IDs added or removed.
+    """
+    try:
+        logger.info("update_application_scope_applications: scope_id=%s", scope_id)
+        output = await assistant_utils.update_application_scope_applications(
+            scope_id,
+            add_application_ids,
+            remove_application_ids,
+            apply=apply,
+            ctx=ctx,
+        )
+
+        error = utils.build_structured_error(output, "applications:update_application_scope_applications")
+        if error:
+            logger.error("update_application_scope_applications error: %s", error)
+            return {**output, "success": False, "error": error}
+
+        return output
+    except Exception:
+        logger.error(traceback.format_exc())
+        return {
+            "success": False,
+            "error": utils.build_structured_error(
+                f"Could not update applications in scope {scope_id}. Check the saved application list before retrying.",
+                "applications:update_application_scope_applications",
+            ),
+        }
+
+
+async def fetch_application_credentials(query_params: dict, ctx: Context | None) -> list[dict]:
+    response = await utils.make_GET_API_call_to_CCow(
+        constants.URL_CREATE_APPLICATION,
+        ctx=ctx,
+        query_params=query_params,
+    )
+    if not isinstance(response, dict) or "error" in response:
+        raise LookupError("Could not read applications from ComplianceCow.")
+    return response.get("items") or []
+
+
+def linkable_application_types(application_config: dict) -> list[dict]:
+    status = application_config.get("status") or {}
+    internal = status.get("internal") or {}
+    return internal.get("linkableApplications") or []
+
+
+def is_linkable_application(application: dict, allowed_types: list[dict]) -> bool:
+    name, _, version = (application.get("appType") or "").partition("::")
+    return any(
+        name == item.get("name") and (not item.get("version") or version == item["version"])
+        for item in allowed_types
+    )
+
+
+@mcp.tool(annotations=utils.tool_annotations("Resolve Rule Applications", read_only=True))
+async def resolve_rule_applications(
+    rule_name: str | None = None,
+    rule_id: str | None = None,
+    scope_id: str | None = None,
+    planned_tasks: list[dict] | None = None,
+    ctx: Context | None = None,
+) -> dict:
+    """
+    Resolve the main and linked applications for a saved or planned rule.
+
+    Provide one of rule_name, rule_id, or planned_tasks. Planned tasks must be
+    ordered and include their names and appTags. When scope_id is given, look
+    for the first task's application among the scope's direct members. Resolve
+    later tasks against that application and its saved links.
+
+    Returns the selected applications, any missing or ambiguous bindings, and
+    their validation status.
+    """
+
+    if sum(value is not None for value in (rule_name, rule_id, planned_tasks)) != 1:
+        return {"error": "Provide one rule name, rule ID, or ordered list of planned tasks."}
+
+    async def get(path: str, query: dict) -> dict:
+        response = await utils.make_GET_API_call_to_CCow(path, ctx=ctx, query_params=query)
+        if not isinstance(response, dict) or "error" in response:
+            raise LookupError("Could not load the rule or application catalog.")
+        return response
+
+    try:
+        if planned_tasks is not None:
+            rule = {"tasks": planned_tasks}
+        elif rule_id:
+            rule_url = constants.URL_GET_CC_RULE_BY_ID.replace("{id}", str(UUID(rule_id)))
+            rule = await get(rule_url, {})
+        elif rule_name:
+            published = await get(constants.URL_GET_CC_RULE, {"name": rule_name})
+            rule = next(
+                (item for item in published.get("items", []) if item.get("name") == rule_name),
+                None,
+            )
+            if rule and not rule.get("tasks") and rule.get("id"):
+                rule_url = constants.URL_GET_CC_RULE_BY_ID.replace("{id}", str(UUID(rule["id"])))
+                rule = await get(rule_url, {})
+            if not rule:
+                catalog = await get(constants.URL_FETCH_RULES, {"name": rule_name})
+                rule = next(
+                    (item for item in catalog.get("items", []) if (item.get("meta") or {}).get("name") == rule_name),
+                    None,
+                )
+        else:
+            return {"error": "Provide a valid rule name or ID."}
+
+        tasks = assistant_utils.rule_application_requirements(rule or {})
+        if not tasks:
+            return {"error": "The rule's ordered tasks could not be read."}
+
+        scope_ids = None
+        if scope_id:
+            scope = await assistant_utils.get_application_scope(str(UUID(scope_id)), ctx)
+            scope_ids = assistant_utils.get_scope_application_ids(scope)
+        if not assistant_utils.task_requires_application_credentials(tasks[0]):
+            return assistant_utils.resolve_application_bindings(tasks, {}, scope_ids)
+
+        credentials = {}
+        page_size = 200
+        max_pages = 10
+        for page in range(1, max_pages + 1):
+            response = await get(constants.URL_CREATE_APPLICATION, {"page": page, "page_size": page_size})
+            items = response.get("items") if response else []
+            if not isinstance(items, list):
+                raise LookupError("Could not load saved applications.")
+            credentials.update({
+                item["id"]: item for item in items if isinstance(item, dict) and item.get("id")
+            })
+            total_pages = response.get("TotalPage")
+            if not isinstance(total_pages, int) or page >= total_pages:
+                break
+
+        main_candidates = list(credentials.values())
+        if scope_ids is not None:
+            missing_scope_ids = sorted(set(scope_ids) - credentials.keys())
+            credentials.update(await assistant_utils.get_application_credentials_by_ids(missing_scope_ids, ctx))
+            if set(scope_ids) - credentials.keys():
+                return {"error": "Some direct scope members could not be read."}
+            main_candidates = [credentials[application_id] for application_id in scope_ids]
+
+        main_tags = tasks[0]["appTags"]
+        referenced_ids = set()
+        for application in main_candidates:
+            if assistant_utils.application_matches_tags(application, main_tags):
+                referenced_ids.update(application.get("referencedCredentialIds") or [])
+        missing_reference_ids = sorted(referenced_ids - credentials.keys())
+        credentials.update(await assistant_utils.get_application_credentials_by_ids(missing_reference_ids, ctx))
+        return assistant_utils.resolve_application_bindings(tasks, credentials, scope_ids)
+    except (LookupError, ValueError, TypeError) as error:
+        return {"error": str(error)}
+
+
+@mcp.tool(annotations=utils.tool_annotations("Update Linked Applications", read_only=False))
+async def update_linked_applications(
+    application_id: str,
+    add_application_ids: list[str] | None = None,
+    remove_application_ids: list[str] | None = None,
+    apply: bool = False,
+    ctx: Context | None = None,
+    additional_tags: dict[str, list[str]] | None = None,
+    expected_reference_ids: list[str] | None = None,
+    expected_tags: dict[str, list[str]] | None = None,
+    remove_tag_keys: list[str] | None = None,
+) -> dict:
+    """
+    Preview or update the links and identifying tags on a saved application.
+
+    To update only tags, pass application_id and additional_tags and omit
+    add_application_ids and remove_application_ids. For example:
+        additional_tags={"CredentialType": ["AWSSignature"]}
+    The update replaces values for the supplied tag keys and preserves the
+    other tags and existing links.
+
+    To delete a tag entirely, pass its exact saved key in remove_tag_keys.
+    For example, remove_tag_keys=["CredentialType"] deletes that key and all
+    its values. A missing key is ignored. Application type tags are protected.
+
+    Use list_applications() to look up the parent and linked application IDs.
+    Apply changes after approval by setting apply=True and passing the preview's
+    currentReferenceIds as expected_reference_ids. For tag edits also pass
+    currentTags as expected_tags. Use update_application_scope_applications()
+    for changes to scope membership.
+    """
+    try:
+        application_id = str(UUID(application_id))
+        additions = [str(UUID(value)) for value in add_application_ids or []]
+        removals = {str(UUID(value)) for value in remove_application_ids or []}
+    except (ValueError, TypeError, AttributeError):
+        return {"error": "Use application IDs from list_applications()."}
+
+    if application_id in additions:
+        return {"error": "An application cannot link to itself."}
+    if removals.intersection(additions):
+        return {"error": "An application ID cannot be both added and removed."}
+    tag_updates = additional_tags or {}
+    removed_tag_keys = set(remove_tag_keys or [])
+    editing_tags = bool(tag_updates or removed_tag_keys)
+    if not additions and not removals and not editing_tags:
+        return {"error": "Specify an application link or identifying tag to update."}
+    if removed_tag_keys.intersection(tag_updates):
+        return {"error": "A tag key cannot be both updated and removed."}
+    if any(key.lower() in {"apptype", "environment", "execlevel"} for key in tag_updates.keys() | removed_tag_keys):
+        return {"error": "Use a distinguishing tag rather than changing the application type tags."}
+
+    try:
+        items = await fetch_application_credentials({"id": application_id}, ctx)
+        application = next((item for item in items if item.get("id") == application_id), None)
+        if application is None:
+            return {"error": f"Application {application_id} was not found."}
+
+        current_ids = application.get("referencedCredentialIds") or []
+        current_tags = application.get("othersTags") or {}
+        proposed_tags = {**current_tags, **tag_updates}
+        for key in removed_tag_keys:
+            proposed_tags.pop(key, None)
+        added_ids = [target_id for target_id in dict.fromkeys(additions) if target_id not in current_ids]
+        proposed_ids = [target_id for target_id in current_ids if target_id not in removals] + added_ids
+        result = {
+            "applicationId": application_id,
+            "credentialName": application.get("credentialName"),
+            "currentReferenceIds": current_ids,
+            "referencedCredentialIds": proposed_ids,
+            "addedApplicationIds": added_ids,
+            "removedApplicationIds": [value for value in dict.fromkeys(current_ids) if value in removals],
+        }
+        if editing_tags:
+            result.update(currentTags=current_tags, proposedTags=proposed_tags)
+        if proposed_ids == current_ids and proposed_tags == current_tags:
+            return {**result, "status": "unchanged"}
+        if apply and expected_reference_ids is not None and current_ids != expected_reference_ids:
+            return {
+                **result,
+                "status": "conflict",
+                "error": "Links changed since the preview. Preview the update again.",
+            }
+        if apply and expected_tags is not None and current_tags != expected_tags:
+            return {
+                **result,
+                "status": "conflict",
+                "error": "Tags changed since the preview. Preview the update again.",
+            }
+
+        allowed_types = []
+        application_name, separator, application_version = (application.get("appType") or "").partition("::")
+        if added_ids and separator:
+            config = await utils.make_GET_API_call_to_CCow(
+                constants.URL_APPLICATION_CONFIGS,
+                ctx=ctx,
+                query_params={
+                    "name": application_name,
+                    "version": application_version,
+                    "validApplication": "true",
+                    "isStatusToBeIncluded": "true",
+                },
+            )
+            if not isinstance(config, dict) or "error" in config:
+                return {"error": "Could not verify which application types can be linked."}
+            if config.get("items"):
+                allowed_types = linkable_application_types(config["items"][0])
+
+        pending = set(added_ids)
+        visited = set()
+        while pending:
+            if application_id in pending:
+                return {"error": "The selected links would create a cycle."}
+            batch = sorted(pending)[:50]
+            items = await fetch_application_credentials({"ids": batch, "page_size": len(batch)}, ctx)
+            linked_apps = {item.get("id"): item for item in items}
+            missing = set(batch) - linked_apps.keys()
+            if missing:
+                return {"error": "Linked applications could not be found.", "missingApplicationIds": sorted(missing)}
+            if allowed_types and any(
+                target_id in added_ids and not is_linkable_application(linked_apps[target_id], allowed_types)
+                for target_id in batch
+            ):
+                return {"error": "The parent application type does not support one or more selected application types."}
+            visited.update(batch)
+            pending.difference_update(batch)
+            for value in batch:
+                pending.update(set(linked_apps[value].get("referencedCredentialIds") or []) - visited)
+
+        if not apply:
+            return {**result, "status": "preview"}
+    except LookupError as error:
+        return {"error": str(error)}
+
+    payload = {
+        key: value for key, value in application.items()
+        if key not in {"credential", "referencedCredentials"}
+    }
+    payload.update(referencedCredentialIds=proposed_ids, skipValidation=True)
+    if editing_tags:
+        payload["othersTags"] = proposed_tags
+    output = await utils.make_API_call_to_CCow_and_get_response(
+        constants.URL_CREATE_APPLICATION, "PUT", payload, ctx=ctx,
+    )
+    if isinstance(output, dict) and output.get("statusCode"):
+        return {
+            "error": "ComplianceCow rejected the linked application update.",
+            "statusCode": output["statusCode"],
+        }
+
+    try:
+        saved = await fetch_application_credentials({"id": application_id}, ctx)
+    except LookupError:
+        saved = []
+    if any(
+        item.get("id") == application_id
+        and (item.get("referencedCredentialIds") or []) == proposed_ids
+        and (not editing_tags or (item.get("othersTags") or {}) == proposed_tags)
+        for item in saved
+    ):
+        return {**result, "status": "updated"}
+    return {"error": "Could not verify the saved application. Use list_applications() to inspect it before retrying."}
+
+
+@mcp.tool()
+async def list_applications(application_name: str | None = None,application_version: str | None = None,id: str | None = None,validated_only: bool | None = None,credential_name: str | None = None,ctx: Context | None = None) -> dict:
     """
     Retrieve existing ComplianceCow applications.
+
+    credential_name: keep only the application whose name (credentialName) equals this exactly (leading and
+    trailing spaces ignored). Use it to check whether an application exists before creating it; a similar
+    name is not the same application.
+
+    Optional filters. Omit both to list applications.
+    • id: Application ID (to fetch a specific application)
+    • application_name: Application type name (with optional application_version)
 
     -------------------------------------------------------------------------
     PURPOSE
     -------------------------------------------------------------------------
 
-    This tool retrieves existing ComplianceCow applications that match the
-    selected application type.
+    List existing applications, look up one by ID, or filter by application type.
 
     Its primary purpose is to avoid creating duplicate applications by
     identifying existing applications that can be reused.
 
-    This tool automatically determines the appropriate application type tag
-    from the selected application configuration.
+    When filtering by type, the tool reads the application type tag from the selected configuration.
 
     Users should never be asked to provide an application type tag.
 
@@ -1353,12 +1951,12 @@ async def list_applications(application_name: str,application_version: str,valid
     WHEN TO CALL
     -------------------------------------------------------------------------
 
-    Call this tool only after a single application type has been selected.
+    Pass application_name when looking up applications of a selected type.
 
     Always invoke this tool before create_application().
 
     -------------------------------------------------------------------------
-    WORKFLOW
+    WORKFLOW FOR APPLICATION TYPE LOOKUPS
     -------------------------------------------------------------------------
 
     1. Retrieve the selected application configuration using the supplied
@@ -1499,7 +2097,7 @@ async def list_applications(application_name: str,application_version: str,valid
 
         meta.labels.appType
 
-    when querying existing applications.
+    when filtering applications by type.
 
     Recommend reuse whenever a suitable validated application already
     exists.
@@ -1526,6 +2124,8 @@ async def list_applications(application_name: str,application_version: str,valid
     • credentialType
     • applicationURL
     • isValidated
+    • referencedCredentialIds for the application's Linked Applications
+    • othersTags for rule application matching
     • redirectURL
 
     Never return internal metadata or sensitive credential information.
@@ -1533,48 +2133,55 @@ async def list_applications(application_name: str,application_version: str,valid
 
     try:
         logger.info("list_applications")
-        application_output = await utils.make_GET_API_call_to_CCow(
-            constants.URL_APPLICATION_CONFIGS,
-            ctx=ctx,
-            query_params={
-                "validApplication": "true",
-                "name": application_name,
-                "version": application_version,
-                "isStatusToBeIncluded": "true",
-            },
-        )
-
-        if (
-            isinstance(application_output, str) or "error" in application_output or not application_output.get("items")):
-            logger.error("Unable to retrieve application configuration: %s",application_output)
-            return {
-                "error": "Unable to retrieve application configuration."
+        # if not id and not application_name:
+        #     return {
+        #         "error": "Either 'application_name' or 'id' must be provided."
+        #     }
+        query_params = {}
+        if id:
+            query_params = {
+                "id": id,
             }
-        application_config = application_output["items"][0]
-        labels = (
-            application_config
-            .get("meta", {})
-            .get("labels", {})
-        )
+        elif application_name:
+            application_output = await utils.make_GET_API_call_to_CCow(
+                constants.URL_APPLICATION_CONFIGS,
+                ctx=ctx,
+                query_params={
+                    "validApplication": "true",
+                    "name": application_name,
+                    "version": application_version,
+                    "isStatusToBeIncluded": "true",
+                },
+            )
 
-        app_type_tags = labels.get("appType", [])
-        if not app_type_tags:
-            return {
-                "error": "Application type tag not found."
+            if (
+                isinstance(application_output, str) or "error" in application_output or not application_output.get("items")):
+                logger.error("Unable to retrieve application configuration: %s",application_output)
+                return {
+                    "error": "Unable to retrieve application configuration."
+                }
+            application_config = application_output["items"][0]
+            labels = (
+                application_config
+                .get("meta", {})
+                .get("labels", {})
+            )
+
+            app_type_tags = labels.get("appType", [])
+            if not app_type_tags:
+                return {
+                    "error": "Application type tag not found."
+                }
+
+            app_type_tag = app_type_tags[0]
+            query_params = {
+                "app_type_tag": app_type_tag,
             }
-
-        app_type_tag = app_type_tags[0]
-        query_params = {
-            "app_type_tag": app_type_tag,
-        }
 
         output = await utils.make_GET_API_call_to_CCow(
-            constants.URL_CREATE_APPLICATION,
-            ctx=ctx,
-            query_params=query_params,
+            constants.URL_CREATE_APPLICATION, ctx=ctx, query_params=query_params,
         )
 
-        logger.debug("output : %s", json.dumps(output))
         if isinstance(output, str) or "error" in output:
             logger.error("list_applications error : %s", output)
             return {
@@ -1586,6 +2193,8 @@ async def list_applications(application_name: str,application_version: str,valid
         for item in items:
             if validated_only is True and not item.get("isValidated", False):
                 continue
+            if credential_name is not None and str(item.get("credentialName") or "").strip() != credential_name.strip():
+                continue
             applications.append(
                 {
                     "applicationId": item.get("id"),
@@ -1594,6 +2203,8 @@ async def list_applications(application_name: str,application_version: str,valid
                     "credentialType": item.get("credentialType"),
                     "applicationURL": item.get("appURL"),
                     "isValidated": item.get("isValidated", False),
+                    "referencedCredentialIds": item.get("referencedCredentialIds") or [],
+                    "othersTags": item.get("othersTags") or {},
                     "redirectURL": (
                         f"{constants.COW_BASE_URL}"
                         f"/ui/applications-catalog?applicationId={item.get('id')}"
