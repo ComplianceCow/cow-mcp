@@ -63,7 +63,10 @@ When generating SQL from a control configuration:
    - Add missing rows with 'NOT_DETERMINED' as ComplianceStatus for entries without matching evidence
    - Include the join key used for `entity_hierarchy` LEFT JOIN `control_additional_context` as a column named `ControlObjectiveEntityName` in the query result
    - **All column names in the Supporting Evidence query result must be unique**
-
+   - **Standard Column Format (DEFAULT on first creation) - overrides "Include ALL columns" above:**
+     - Always include: System, Source, ResourceID, ResourceName, ResourceType, ResourceURL, ResourceLocation, ResourceTags, ValidationStatusCode, ValidationStatusNotes, ComplianceStatus, ComplianceStatusReason, EvaluatedTime
+     - Add only the other columns required for the use case. Do not add all columns
+     - Use evidence column names as-is. **DO NOT add an `Evidence` prefix** (use `ValidationStatusCode`, NOT `EvidenceValidationStatusCode`). Rename or prefix only if the user asks later
    **Step 4: Generate Primary Evidence Query (Summary Query)**
    - Use the extract query generated for supporting evidence query as the base - recreate the query inline (do NOT reference supporting evidence query table name)
    - On top of the supporting evidence query result, apply GROUP BY filters
