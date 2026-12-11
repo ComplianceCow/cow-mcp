@@ -46,15 +46,22 @@ async def make_API_call_to_CCow_and_get_response(uriSuffix: str,method: str,requ
             if response.status_code == 502:
                 return error_constants.ERROR_BAD_GATEWAY
             if response.status_code < 200 or response.status_code > 299:
-                error = response.json()
+                try:
+                    error = response.json()
+                except ValueError:
+                    error = {}
                 logger.error("make_API_call_to_CCow_and_get_response unexpected error: {}\n".format(error))
-                if ("Message" in error and "Description" in error ):
-                    return ErrorResponseVO(Message=error.get("Message"),Description=error.get("Description")).model_dump()
-                if ("ErrorMessage" in error):
-                    return ErrorVO(error=error.get("ErrorMessage")).model_dump()
-                if ("Message" in error and "ErrorDetails" in error ):
-                    return ErrorWorkflowVO(Message=error.get("Message"),ErrorDetails=error.get("ErrorDetails")).model_dump()
-                return ErrorVO(error=f"Unexpected response status: {response.status_code}").model_dump()
+                if not isinstance(error, dict):
+                    error = {}
+                if "Message" in error and "Description" in error:
+                    error_response = ErrorResponseVO(Message=error["Message"], Description=error["Description"])
+                elif "ErrorMessage" in error:
+                    error_response = ErrorVO(error=error["ErrorMessage"])
+                elif "Message" in error and "ErrorDetails" in error:
+                    error_response = ErrorWorkflowVO(Message=error["Message"], ErrorDetails=error["ErrorDetails"])
+                else:
+                    error_response = ErrorVO(error=f"Unexpected response status: {response.status_code}")
+                return {**error_response.model_dump(), "statusCode": response.status_code}
             if response.content:
                 return response.json()
             else:
@@ -140,8 +147,11 @@ async def make_GET_API_call_to_CCow(uriSuffix: str,ctx: Context | None = None, q
             if response.status_code == 502:
                 return error_constants.ERROR_BAD_GATEWAY
             if response.status_code < 200 or response.status_code > 299:
-                logger.error("make_GET_API_call_to_CCow unexpected status code: error: {}\n".format(response.json()))
-                return ErrorVO(error=f"Unexpected response status: {response.status_code}").model_dump()
+                logger.error("make_GET_API_call_to_CCow unexpected status: %s", response.status_code)
+                return {
+                    "error": f"Unexpected response status: {response.status_code}",
+                    "statusCode": response.status_code,
+                }
             return response.json()
         except httpx.TimeoutException:
             logger.error(f"make_GET_API_call_to_CCow error: Request timed out after {int(CCOW_API_TIMEOUT) if CCOW_API_TIMEOUT.is_integer() else CCOW_API_TIMEOUT} seconds for uriSuffix: {uriSuffix}")
@@ -335,3 +345,25 @@ def get_bool_env(name: str, default: bool = False) -> bool:
         return default
 
     return value.strip().lower() in ("true", "1", "yes", "y", "on")
+
+def get_ui_url(ui_path: str) -> str:
+    base_host = host
+
+    base_host = base_host.rstrip("/").removesuffix("/api")
+    ui_path = ui_path.lstrip("/")
+
+    return f"{base_host}/{ui_path}" if base_host else f"/{ui_path}"
+
+
+def get_assessment_details_ui_url(assessment_id: str) -> str:
+    return get_ui_url(f"ui/assessment-controls/{assessment_id}")
+
+def get_assessment_run_details_ui_url(assessment_run_id: str) -> str:
+    return get_ui_url(f"ui/plan-run-details/{assessment_run_id}")
+
+def get_workflow_config_ui_url(workflow_id: str) -> str:
+    return get_ui_url(f"ui/workflow-config/{workflow_id}")
+
+
+def get_action_spec_ui_url(spec_id: str) -> str:
+    return get_ui_url(f"ui/actions-workflow?type=spec&id={spec_id}")
