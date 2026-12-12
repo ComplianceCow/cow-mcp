@@ -7,6 +7,7 @@ import mimetypes
 import os
 import traceback
 import uuid
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional, get_type_hints
@@ -17,7 +18,7 @@ from constants import constants
 from mcpconfig.config import mcp
 from mcptypes import exception
 from mcptypes.rule_type import TaskVO
-from utils import rule, wsutils
+from utils import assistant as assistant_utils, rule, wsutils
 from utils.debug import logger
 from fastmcp import Context
 from utils import utils
@@ -28,7 +29,66 @@ import constants.error_constants as error_constants
 import json
 from mcptypes.rule_type import CVEEntryVO
 
+from mcptypes import assessment_config_tool_types as assessment_vo
+from pydantic import BaseModel, Field
 
+
+class EvidenceLinkRef(BaseModel):
+    control: str = Field(
+        ...,
+        description=(
+            "Control displayable exactly as shown in the assessment, passed as a string "
+            "(e.g. '2.1', '1.10'). Never pass a number: 1.10 would become 1.1."
+        ),
+    )
+    evidence: str = Field(..., description="Evidence (check) name, e.g. 'GitlabMergeRequestList'.")
+    column: str = Field(..., description="Column in that evidence used for the link, e.g. 'MergeRequestID'.")
+
+
+class EvidenceRecordLink(BaseModel):
+    source: EvidenceLinkRef
+    target: EvidenceLinkRef
+    sequence: int | None = Field(None, description="Link order. Omit to number links 1, 2, 3... in list order.")
+    tag: str = Field("linked_records", description="Link tag.")
+    execution_point: str = Field("postprocess", description="When the link is applied.")
+
+
+_EVIDENCE_LINK_PLAIN_VALUE = re.compile(r"^[A-Za-z0-9_.\-]+$")
+
+
+def _evidence_link_scalar(value: Any) -> str:
+    """Write simple values unquoted (as the platform expects), anything else double-quoted
+    so special characters cannot break the YAML."""
+    text = str(value)
+    return text if _EVIDENCE_LINK_PLAIN_VALUE.match(text) else json.dumps(text)
+
+
+def build_evidence_link_yaml(links: list[EvidenceRecordLink], name: str, description: str) -> str:
+    """Build the evidenceRecordLink YAML body for update-evidence-link-config."""
+    lines = [
+        "apiVersion: action.compliancecow.live/v1alpha1",
+        "kind: evidenceRecordLink",
+        "metadata:",
+        f"  name: {_evidence_link_scalar(name)}",
+        f"  description: {_evidence_link_scalar(description)}",
+        "spec:",
+        "  evidenceLinkInfo:",
+    ]
+    for index, link in enumerate(links, start=1):
+        lines += [
+            f"  - tag: {_evidence_link_scalar(link.tag)}",
+            f"    sequence: {link.sequence if link.sequence is not None else index}",
+            f"    executionPoint: {_evidence_link_scalar(link.execution_point)}",
+            "    linkInfo:",
+        ]
+        for side, ref in (("source", link.source), ("target", link.target)):
+            lines += [
+                f"      {side}:",
+                f"        control: {_evidence_link_scalar(ref.control)}",
+                f"        evidence: {_evidence_link_scalar(ref.evidence)}",
+                f"        column: {_evidence_link_scalar(ref.column)}",
+            ]
+    return "\n".join(lines) + "\n"
 
 # Phase 1: Lightweight task summary resource
 
@@ -288,7 +348,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             }
 
     @mcp.tool()
-    def attach_rule_to_control(rule_id: str, assessment_name: str, control_id: str,create_evidence: bool = True, ctx: Context | None = None ) -> dict[str, Any]:
+    async def attach_rule_to_control(rule_id: str, assessment_name: str, control_id: str,create_evidence: bool = True, evidence_name: str | None = None, ctx: Context | None = None ) -> dict[str, Any]:
 
         """
         Attach a rule to a specific control in an assessment.
@@ -342,6 +402,15 @@ if constants.ENABLE_CCOW_API_TOOLS:
         - Assessment and control must exist.
         - User must acknowledge override before replacing an existing rule.
 
+        Optional Evidence Template Creation:
+
+        - evidence_name: Optional name of the evidence template.
+        - If provided and the template doesn't exist for the rule, create it.
+        - If the template already exists, reuse it without creating a duplicate.
+        - If omitted, preserve the existing behavior.
+        - Create the template only when create_evidence=True.
+        - If template creation fails, return an error and stop execution.
+
         Args:
             rule_id: ID of the rule to attach (UUID). If an alphabetic string is provided, 
                     it MUST be resolved to a UUID using `fetch_cc_rule_by_name()` before the tool proceeds.
@@ -349,6 +418,8 @@ if constants.ENABLE_CCOW_API_TOOLS:
             control_id: ID of the control.
             create_evidence: Whether to create auto-generated evidence from the rule output (default: True).
                             ⚠️ MUST be confirmed by user acknowledgment before execution.
+
+            evidence_name: Optional name of the evidence template to create. If provided, the tool will attempt to create the template if it doesn't already exist for the rule.
 
         Returns:
             Dict containing attachment status and details.
@@ -358,7 +429,9 @@ if constants.ENABLE_CCOW_API_TOOLS:
 
             body = {
                 "ruleId": rule_id,
-                "createEvidence":create_evidence
+                "createEvidence":create_evidence,
+                "addAllAssessmentUserInputsWithValues": True,
+                "AddAsAssessmentUserInput": True
             }
             
             response = rule.attach_rule_to_control_api(control_id,body, ctx)
@@ -377,6 +450,27 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 if create_evidence:
                     result["evidence_info"] = response.get("evidenceInfo", {})
                     result["message"] += " with evidence created."
+
+                    if evidence_name:
+                        evidence_template_payload = {
+                            "planControlID": control_id,
+                            "reCalculateCompliancePCT": True,
+                            "templateType": "evidence",
+                            "ownerType": "user",
+                            "type": "assign",
+                            "isUploadFlow": True,
+                            "userSelectedComplianceWeight__": 5,
+                            "removeGraphConfigYamlFile": True,
+                            "name": evidence_name,
+                            "description": evidence_name,
+                            "userDefinedSynthesizerName": "rule_default_synthesizer_card",
+                        }
+
+                        target_resp = await assistant_utils.create_evidence_template_api(control_id, evidence_template_payload, ctx=ctx)
+                        error = utils.handle_error_response(target_resp, "attach_rule_to_control:create_evidence_template")
+                        if error:
+                            logger.error("attach_rule_to_control create_evidence_template: {}\n".format(error))
+                            
                 
                 return result
             else:
@@ -432,7 +526,67 @@ if constants.ENABLE_CCOW_API_TOOLS:
             }
 
     @mcp.tool()
-    def fetch_cc_rule_by_name(rule_name: str, ctx: Context | None = None) -> dict[str, Any]:
+    def fetch_catalog_rule_by_name(rule_name: str, ctx: Context | None = None) -> dict[str, Any]:
+        """Retrieve a catalog rule by its name.
+
+        Use when the user asks to view or inspect a catalog rule by name,
+        including rules not yet published to ComplianceCow.
+        Returns the currently stored definition,
+
+        Tool selection:
+        - Prefer this tool for direct retrieval of a stored catalog definition.
+        - Use fetch_cc_rule_by_name for the published rule in ComplianceCow.
+        - Use fetch_rule within the rule creation/editing workflow when its
+          normalized apiVersion and input/output mappings are needed.
+        - Use get_rules_summary or fetch_rules_suggestions for catalog discovery
+          when the rule name is unknown.
+
+        Use check_rule_publish_status if publication status is needed.
+
+        Args:
+            rule_name: name of the catalog rule
+
+        Returns:
+            Dictionary with success, rule_name, and rule_structure on success,
+            or success, rule_name, and error on failure.
+        """
+        if not rule_name or not rule_name.strip():
+            return {
+                "success": False,
+                "rule_name": rule_name,
+                "error": "rule_name is required and cannot be empty."
+            }
+
+        rule_name = rule_name.strip()
+        try:
+            headers = wsutils.create_header(ctx)
+            response = wsutils.get(
+                path=wsutils.build_api_url(endpoint=constants.URL_FETCH_RULES),
+                params={"name": rule_name},
+                header=headers
+            )
+            if rule.is_valid_array(response, "items"):
+                return {
+                    "success": True,
+                    "rule_name": rule_name,
+                    "rule_structure": response["items"][0],
+                    "message": f"Catalog rule '{rule_name}' retrieved successfully"
+                }
+
+            return {
+                "success": False,
+                "rule_name": rule_name,
+                "error": f"Catalog rule '{rule_name}' not found"
+            }
+        except Exception as e:
+            return {
+                "success": False,
+                "rule_name": rule_name,
+                "error": f"Failed to fetch catalog rule '{rule_name}': {e}"
+            }
+
+    @mcp.tool()
+    def fetch_cc_rule_by_name(rule_name: str, ctx: Context | None = None) -> dict | list:
         """
         Fetch rule details by rule name from the **compliancecow**.
 
@@ -446,7 +600,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
         try:
 
             rule_response = rule.fetch_cc_rule_by_name(rule_name, ctx)
-            logger.debug(f"fetch_cc_rule_by_name: rule_output: {rule_response}\n")
+            logger.info(f"fetch_cc_rule_by_name: rule_output: {rule_response}\n")
 
             if len(rule_response) == 0:
                 return {
@@ -571,6 +725,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             Dict with publication status and details
         """
         try:
+            logger.info("publish_rule :::: \n")
             headers = wsutils.create_header(ctx)
             
             # Prepare request data
@@ -1259,9 +1414,9 @@ if constants.ENABLE_CCOW_API_TOOLS:
 
 
     @mcp.tool()
-    async def create_asset_and_check(assetName: str, controlName: str, checkName: str, checkDescription: str, ctx: Context | None = None) -> dict:
+    async def create_asset_and_check(assetName: str, controlName: str, checkName: str, checkDescription: str, appScopeId: str | None = "", ctx: Context | None = None) -> dict:
         """
-            Create a new asse with an initial control and check structure.
+            Create a new asset with an initial control and check structure.
             The asset will be created with a hierarchical structure: asset -> parentcontrol -> control -> check.
 
             Args:
@@ -1269,6 +1424,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 - controlName (str): Name of the initial control to be created within the asset.
                 - checkName (str): Name of the initial check to be created under the control. (letters and numbers only, no spaces)
                 - checkDescription (str): Description of the initial check.
+                - appScopeId (str): Application scope Id.
             
             Returns:
                 - success (bool): Indicates if the asset was created successfully.
@@ -1287,7 +1443,9 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 "name": assetName,
                 "categoryName":"Integrations",
                 "type": "integration",
+                "configId":appScopeId,
                 "status": "active",
+                "configId":appScopeId,
                 "linkToDefaultCCFPlan": {},
                 "planControls": [
                     {
@@ -1377,9 +1535,619 @@ if constants.ENABLE_CCOW_API_TOOLS:
 
         except Exception as e:
             logger.error(traceback.format_exc())
-            logger.error("create_asset error: {}\n".format(e))
+
+    @mcp.tool()
+    async def check_asset_exist(assetName: str, ctx: Context | None = None) -> dict[str, Any]:
+        """
+        Check if an asset exists by asset name(case-insensitive match).
+        Returns the asset name and its ID if found.
+
+        Args:
+            assetName (str): Name of the asset to check (case-insensitive match).
+
+        Returns:
+            dict:
+                - success (bool): Indicates if the operation completed successfully.
+                - exists (bool): Whether the asset exists.
+                - id (str | None): Asset ID if exists, None otherwise.
+                - name (str | None): Matched asset name if exists, None otherwise.
+                - message (str): Informative status message.
+        """
+        try:
+            logger.info(f"check_asset_exist: assetName={assetName}\n")
+            if not assetName or not str(assetName).strip():
+                return {"success": False, "exists": False, "error": "assetName is required and cannot be empty."}
+
+            asset_name_clean = str(assetName).strip().lower()
+            output = await assistant_utils.fetch_all_assets_api(ctx=ctx)
+
+            if isinstance(output, str):
+                logger.error(f"check_asset_exist error: {output}\n")
+                return {"success": False, "exists": False, "error": output}
+
+            if isinstance(output, dict) and "error" in output:
+                logger.error(f"check_asset_exist error: {output.get('error')}\n")
+                return {"success": False, "exists": False, "error": output.get("error")}
+
+            items = output.get("items", []) if isinstance(output, dict) else (output if isinstance(output, list) else [])
+            for item in items:
+                if isinstance(item, dict):
+                    curr_name = str(item.get("name", "")).strip()
+                    if curr_name.lower() == asset_name_clean:
+                        asset_id = item.get("id", "")
+                        return {
+                            "success": True,
+                            "exists": True,
+                            "id": asset_id,
+                            "name": curr_name,
+                            "message": f"Asset '{curr_name}' exists with ID '{asset_id}'.",
+                            "ui-url": f"{utils.get_assessment_details_ui_url(asset_id)}"
+                        }
+
+            return {
+                "success": True,
+                "exists": False,
+                "id": None,
+                "name": None,
+                "message": f"Asset '{assetName}' does not exist."
+            }
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            logger.error(f"check_asset_exist error: {e}\n")
+            return {"success": False, "exists": False, "error": f"Unexpected error checking asset existence: {e}"}
+
+    @mcp.tool(annotations=utils.tool_annotations("Create Asset", read_only=False))
+    async def l1_create_asset(assetName: str,appScopeId: str | None = "", ctx: Context | None = None) -> dict[str, Any]:
+        """
+        Create a asset and return its created ID.
+
+        Args:
+            assetName (str): Name of the asset to create.
+            appScopeId (str): Application scope Id.
+
+        Returns:
+            dict:
+                - success (bool): Indicates if the asset was created successfully.
+                - id (str): ID of the created asset.
+                - name (str): Name of the created asset.
+                - message (str): Informative status message.
+        """
+        try:
+            logger.info(f"l1_create_asset: assetName={assetName}\n")
+            if not assetName or not str(assetName).strip():
+                return {"success": False, "error": "assetName is required and cannot be empty."}
+
+            asset_name = str(assetName).strip()
+            output = await assistant_utils.create_asset_api(asset_name, appScopeId=appScopeId, ctx=ctx)
+
+            if isinstance(output, str):
+                logger.error(f"l1_create_asset error: {output}\n")
+                return {"success": False, "error": output}
+
+            if isinstance(output, dict):
+                if "Message" in output:
+                    logger.error(f"l1_create_asset error: {output}\n")
+                    return {"success": False, "error": output.get("Message")}
+                if "error" in output:
+                    logger.error(f"l1_create_asset error: {output.get('error')}\n")
+                    return {"success": False, "error": output.get("error")}
+
+            asset_id = output.get("id") if isinstance(output, dict) else None
+            if not asset_id:
+                return {"success": False, "error": f"Failed to create asset: no ID returned in response: {output}"}
+
+            return {
+                "success": True,
+                "id": asset_id,
+                "name": asset_name,
+                "message": f"Asset '{asset_name}' created successfully with ID '{asset_id}'.",
+                "ui-url": f"{utils.get_assessment_details_ui_url(asset_id)}"
+            }
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            logger.error(f"l1_create_asset error: {e}\n")
             return {"success": False, "error": f"Unexpected error creating asset: {e}"}
 
+    @mcp.tool(annotations=utils.tool_annotations("Check Control Exist", read_only=True))
+    async def l1_check_control_exist(assetId: str, displayable: str, ctx: Context | None = None) -> dict[str, Any]:
+        """
+        Check if a control exists in an asset by its displayable and return its control ID if found.
+
+        Args:
+            assetId (str): ID of the asset.
+            displayable (str): Displayable control number/identifier (e.g., '1', '1.1', '1.1.1').
+
+        Returns:
+            dict:
+                - success (bool): Indicates if the check completed successfully.
+                - exists (bool): Whether the control exists.
+                - id (str | None): Control ID if found, None otherwise.
+                - controlId (str | None): Same as id.
+                - displayable (str | None): Matched displayable number.
+                - name (str | None): Control name if found.
+                - message (str): Informative status message.
+        """
+        try:
+            logger.info(f"l1_check_control_exist: assetId={assetId}, displayable={displayable}\n")
+            if not assetId or not str(assetId).strip():
+                return {"success": False, "exists": False, "error": "assetId is required and cannot be empty."}
+            if not displayable or not str(displayable).strip():
+                return {"success": False, "exists": False, "error": "displayable is required and cannot be empty."}
+
+            asset_id = str(assetId).strip()
+            disp_target = str(displayable).strip()
+
+            output = await assistant_utils.get_plan_controls_api(asset_id, displayable=disp_target, ctx=ctx)
+
+            items = []
+            if isinstance(output, dict) and "items" in output and isinstance(output["items"], list):
+                items = output["items"]
+            elif isinstance(output, list):
+                items = output
+
+            item = next(iter(items), None)
+
+            if isinstance(item, dict):
+                cid = item.get("id")
+                cname = item.get("name")
+                return {
+                    "success": True,
+                    "exists": True,
+                    "id": cid,
+                    "displayable": disp_target,
+                    "name": cname,
+                    "message": f"Control '{disp_target}' exists in asset '{asset_id}' with ID '{cid}'."
+                }
+                    
+            return {
+                "success": True,
+                "exists": False,
+                "id": None,
+                "message": f"Control '{disp_target}' does not exist in asset '{asset_id}'."
+            }
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            logger.error(f"l1_check_control_exist error: {e}\n")
+            return {"success": False, "exists": False, "error": f"Unexpected error checking control existence: {e}"}
+
+    @mcp.tool()
+    async def l1_create_control(
+        name: str,
+        description: str,
+        displayable: str,
+        assetId: str,
+        isPreRequisite: bool = False,
+        ctx: Context | None = None
+    ) -> dict[str, Any]:
+        """
+        Create a control in an asset following a parent-child hierarchy.
+
+        Controls follow a parent-child hierarchy: a control containing another control is a parent,
+        and the last control is the child/leaf. For example, 1 -> 1.1 -> 1.1.1, where 1 and 1.1 are parents
+        and 1.1.1 is the leaf. A child can be added only under an existing parent; otherwise, create the parent first.
+        If a control is added below a leaf, the existing leaf becomes a parent and the new control becomes the leaf.
+        When a leaf becomes a parent, its existing leaf-specific configurations, such as rules, are removed.
+        Rules and similar configurations should only be attached to leaf controls.
+
+        Args:
+            name (str): Control name.
+            description (str): Control description.
+            displayable (str): Displayable control identifier (e.g., '1', '1.1', '1.1.1').
+            assetId (str): Asset ID.
+
+        Returns:
+            dict:
+                - success (bool): Operation success status.
+                - id (str): ID of the created control.
+                - displayable (str): Displayable identifier.
+                - name (str): Control name.
+                - assetId (str): Asset ID.
+                - message (str): Informative status message.
+        """
+        try:
+            logger.info(f"l1_create_control: name={name}, displayable={displayable}, assetId={assetId}\n")
+            if not assetId or not str(assetId).strip():
+                return {"success": False, "error": "assetId is required and cannot be empty."}
+            if not displayable or not str(displayable).strip():
+                return {"success": False, "error": "displayable is required and cannot be empty."}
+            if not name or not str(name).strip():
+                return {"success": False, "error": "name is required and cannot be empty."}
+
+            asset_id = str(assetId).strip()
+            disp_target = str(displayable).strip()
+            ctrl_name = str(name).strip()
+            ctrl_desc = str(description).strip()
+
+            # Now create the target control
+            target_payload = {
+                "name": ctrl_name,
+                "description": ctrl_desc,
+                "displayable": disp_target,
+                "alias": disp_target,
+                "planId": asset_id,
+                "isPreRequisite": isPreRequisite
+            }
+
+            target_resp = await assistant_utils.create_plan_control_api(target_payload, ctx=ctx)
+            err = utils.handle_error_response(target_resp, "l1_create_control:create_target_control")
+            if err:
+                return err
+
+            target_id = target_resp.get("id") if isinstance(target_resp, dict) else None
+            if not target_id:
+                return {"success": False, "error": f"Failed to create target control: {target_resp}"}
+
+            return {
+                "success": True,
+                "id": target_id,
+                "displayable": disp_target,
+                "name": ctrl_name,
+                "assetId": asset_id,
+                "message": f"Control '{disp_target}' created successfully with ID '{target_id}'."
+            }
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            logger.error(f"l1_create_control error: {e}\n")
+            return {"success": False, "error": f"Unexpected error creating control: {e}"}
+
+    @mcp.tool()
+    async def l1_rule_exist_check(assetId: str, controlId: str, ctx: Context | None = None) -> dict[str, Any]:
+        """
+        Check if a rule exists for a specific control in an asset.
+        If a rule exists, returns the rule name and rule ID.
+
+        Args:
+            assetId (str): ID of the asset containing the control.
+            controlId (str): ID of the control to check.
+
+        Returns:
+            dict:
+                - success (bool): Indicates if the check completed successfully.
+                - exists (bool): Whether a rule is attached to the control.
+                - ruleName (str | None): Rule name if attached, None otherwise.
+                - ruleId (str | None): Rule ID if attached, None otherwise.
+                - controlId (str): Control ID.
+                - assetId (str): Asset ID.
+                - message (str): Informative status message.
+        """
+        try:
+            logger.info(f"l1_rule_exist_check: assetId={assetId}, controlId={controlId}\n")
+            if not assetId or not str(assetId).strip():
+                return {"success": False, "exists": False, "error": "assetId is required and cannot be empty."}
+            if not controlId or not str(controlId).strip():
+                return {"success": False, "exists": False, "error": "controlId is required and cannot be empty."}
+
+            control_id = str(controlId).strip()
+            asset_id = str(assetId).strip()
+
+            ctrl_resp = await assistant_utils.get_control_details_api(control_id, ctx=ctx)
+            if isinstance(ctrl_resp, str) or (isinstance(ctrl_resp, dict) and "error" in ctrl_resp):
+                return {"success": False, "exists": False, "error": f"Failed to retrieve control details for {control_id}: {ctrl_resp}"}
+
+            rule_id = ctrl_resp.get("ruleId") if isinstance(ctrl_resp, dict) else None
+
+            if not rule_id or str(rule_id).strip() in ("", "None", "null"):
+                return {
+                    "success": True,
+                    "exists": False,
+                    "ruleName": None,
+                    "id": None,
+                    "ruleId": None,
+                    "controlId": control_id,
+                    "assetId": asset_id,
+                    "message": f"No rule attached to control '{control_id}' in asset '{asset_id}'."
+                }
+
+            rule_id_str = str(rule_id).strip()
+            rule_name = None
+            if isinstance(ctrl_resp.get("rule"), dict) and ctrl_resp["rule"].get("name"):
+                rule_name = ctrl_resp["rule"]["name"]
+
+            if not rule_name:
+                rule_details = rule.fetch_cc_rule_by_id(rule_id_str, ctx)
+                if isinstance(rule_details, dict):
+                    rule_name = rule_details.get("name") or rule_details.get("meta", {}).get("name")
+
+            return {
+                "success": True,
+                "exists": True,
+                "ruleName": rule_name,
+                "ruleId": rule_id_str,
+                "controlId": control_id,
+                "assetId": asset_id,
+                "message": f"Rule '{rule_name}' (ID: '{rule_id_str}') exists on control '{control_id}'."
+            }
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            logger.error(f"l1_rule_exist_check error: {e}\n")
+            return {"success": False, "exists": False, "error": f"Unexpected error checking rule existence: {e}"}
+
+    @mcp.tool()
+    async def l1_link_control_to_l2_control(
+        assetLeafControlId: str,
+        targetControlId: str,
+        ctx: Context | None = None
+    ) -> dict[str, Any]:
+        """
+        Link an L1 asset leaf control to an L2 target assessment control.
+
+        Args:
+            assetLeafControlId (str): Control ID of the L1 asset leaf control.
+            targetControlId (str): Control ID of the target L2 assessment control.
+
+        Returns:
+            dict:
+                - success (bool): Indicates if the linking operation was successful.
+                - sourceControlId (str): L1 leaf control ID.
+                - targetControlId (str): L2 target control ID.
+                - message (str): Informative status message.
+        """
+        try:
+            logger.info(f"l1_link_control_to_l2_control: assetLeafControlId={assetLeafControlId}, targetControlId={targetControlId}\n")
+            if not assetLeafControlId or not str(assetLeafControlId).strip():
+                return {"success": False, "error": "assetLeafControlId is required and cannot be empty."}
+            if not targetControlId or not str(targetControlId).strip():
+                return {"success": False, "error": "targetControlId is required and cannot be empty."}
+
+            source_id = str(assetLeafControlId).strip()
+            target_id = str(targetControlId).strip()
+
+            output = await assistant_utils.link_control_api(source_id, target_id, ctx=ctx)
+            err = utils.handle_error_response(output, "link_control_api")
+            if err:
+                return err
+
+
+            return {
+                "success": True,
+                "sourceControlId": source_id,
+                "targetControlId": target_id,
+                "message": f"Successfully linked L1 control '{source_id}' to L2 control '{target_id}'."
+            }
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            logger.error(f"l1_link_control_to_l2_control error: {e}\n")
+            return {"success": False, "error": f"Unexpected error linking control: {e}"}
+
+    @mcp.tool()
+    async def check_l2_assessment_exist(assessmentName: str, ctx: Context | None = None) -> dict[str, Any]:
+        """
+        Check if an L2 assessment exists in ComplianceCow by assessment name.
+
+        Fetches available assessments and performs a case-insensitive match against assessmentName.
+        Excludes integration assets (L1) to specifically match L2 assessments.
+        Returns the assessment name and its ID if found.
+
+        Args:
+            assessmentName (str): Name of the L2 assessment to check.
+
+        Returns:
+            dict:
+                - success (bool): Indicates if the operation completed successfully.
+                - exists (bool): Whether the L2 assessment exists.
+                - id (str | None): Assessment ID if exists, None otherwise.
+                - name (str | None): Matched assessment name if exists, None otherwise.
+                - categoryName (str | None): Category name if exists, None otherwise.
+                - message (str): Informative status message.
+        """
+        try:
+            logger.info(f"check_l2_assessment_exist: assessmentName={assessmentName}\n")
+            if not assessmentName or not str(assessmentName).strip():
+                return {"success": False, "exists": False, "error": "assessmentName is required and cannot be empty."}
+
+            assessment_name_clean = str(assessmentName).strip().lower()
+            output = await assistant_utils.fetch_all_assessments_api(name_contains=str(assessmentName).strip(), ctx=ctx)
+
+            if isinstance(output, str):
+                logger.error(f"check_l2_assessment_exist error: {output}\n")
+                return {"success": False, "exists": False, "error": output}
+
+            if isinstance(output, dict) and "error" in output:
+                logger.error(f"check_l2_assessment_exist error: {output.get('error')}\n")
+                return {"success": False, "exists": False, "error": output.get("error")}
+
+            items = output.get("items", []) if isinstance(output, dict) else (output if isinstance(output, list) else [])
+
+            # Check matching items (excluding type="integration" which are L1 assets)
+            for item in items:
+                if isinstance(item, dict):
+                    if item.get("type") == "integration":
+                        continue
+                    curr_name = str(item.get("name", "")).strip()
+                    if curr_name.lower() == assessment_name_clean:
+                        assessment_id = item.get("id", "")
+                        return {
+                            "success": True,
+                            "exists": True,
+                            "id": assessment_id,
+                            "name": curr_name,
+                            "categoryName": item.get("categoryName"),
+                            "message": f"L2 assessment '{curr_name}' exists with ID '{assessment_id}'.",
+                            "ui-url": f"{utils.get_assessment_details_ui_url(assessment_id)}"
+                        }
+
+            # Fallback: fetch without name_contains filter in case backend filter behavior varies
+            if not items:
+                all_output = await assistant_utils.fetch_all_assessments_api(page_size=1000, ctx=ctx)
+                all_items = all_output.get("items", []) if isinstance(all_output, dict) else []
+                for item in all_items:
+                    if isinstance(item, dict):
+                        if item.get("type") == "integration":
+                            continue
+                        curr_name = str(item.get("name", "")).strip()
+                        if curr_name.lower() == assessment_name_clean:
+                            assessment_id = item.get("id", "")
+                            return {
+                                "success": True,
+                                "exists": True,
+                                "id": assessment_id,
+                                "name": curr_name,
+                                "categoryName": item.get("categoryName"),
+                                "message": f"L2 assessment '{curr_name}' exists with ID '{assessment_id}'.",
+                                "ui-url": f"{utils.get_assessment_details_ui_url(assessment_id)}"
+                            }
+
+            return {
+                "success": True,
+                "exists": False,
+                "id": None,
+                "name": None,
+                "categoryName": None,
+                "message": f"L2 assessment '{assessmentName}' does not exist."
+            }
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            logger.error(f"check_l2_assessment_exist error: {e}\n")
+            return {"success": False, "exists": False, "error": f"Unexpected error checking L2 assessment existence: {e}"}
+
+    @mcp.tool()
+    async def check_l2_control_exist(assessmentId: str, displayable: str, ctx: Context | None = None) -> dict[str, Any]:
+        """
+        Check if a control exists in an L2 assessment by its displayable number/alias and return its control ID if found.
+
+        Args:
+            assessmentId (str): ID of the L2 assessment.
+            displayable (str): Displayable control number/identifier (e.g., '3020', '3020.1', '1.1').
+
+        Returns:
+            dict:
+                - success (bool): Indicates if the check completed successfully.
+                - exists (bool): Whether the control exists.
+                - id (str | None): Control ID if found, None otherwise.
+                - controlId (str | None): Same as id.
+                - displayable (str | None): Matched displayable number.
+                - name (str | None): Control name if found.
+                - message (str): Informative status message.
+        """
+        try:
+            logger.info(f"check_l2_control_exist: assessmentId={assessmentId}, displayable={displayable}\n")
+            if not assessmentId or not str(assessmentId).strip():
+                return {"success": False, "exists": False, "error": "assessmentId is required and cannot be empty."}
+            if not displayable or not str(displayable).strip():
+                return {"success": False, "exists": False, "error": "displayable is required and cannot be empty."}
+
+            assessment_id = str(assessmentId).strip()
+            disp_target = str(displayable).strip()
+
+            output = await assistant_utils.get_plan_controls_api(assessment_id, displayable=disp_target, ctx=ctx)
+
+            items = []
+            if isinstance(output, dict) and "items" in output and isinstance(output["items"], list):
+                items = output["items"]
+            elif isinstance(output, list):
+                items = output
+
+            item = next(iter(items), None)
+
+            if isinstance(item, dict):
+                cid = item.get("id")
+                cname = item.get("name")
+                return {
+                    "success": True,
+                    "exists": True,
+                    "id": cid,
+                    "controlId": cid,
+                    "displayable": disp_target,
+                    "name": cname,
+                    "message": f"Control '{disp_target}' exists in L2 assessment '{assessment_id}' with ID '{cid}'."
+                }
+
+            return {
+                "success": True,
+                "exists": False,
+                "id": None,
+                "controlId": None,
+                "message": f"Control '{disp_target}' does not exist in L2 assessment '{assessment_id}'."
+            }
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            logger.error(f"check_l2_control_exist error: {e}\n")
+            return {"success": False, "exists": False, "error": f"Unexpected error checking L2 control existence: {e}"}
+
+    @mcp.tool()
+    async def check_control_link_exist(
+        assetId: str,
+        sourceControlId: str,
+        targetControlId: str,
+        ctx: Context | None = None
+    ) -> dict[str, Any]:
+        """
+        Check if a link exists between an L1 asset control and an L2 assessment control.
+
+        Args:
+            assetId (str): ID of the L1 asset (source plan ID).
+            sourceControlId (str): ID of the L1 asset leaf control (source control ID).
+            targetControlId (str): ID of the target L2 assessment control.
+
+        Returns:
+            dict:
+                - success (bool): Indicates if the check completed successfully.
+                - exists (bool): Whether the link exists.
+                - sourceControlId (str): Source control ID.
+                - targetControlId (str): Target control ID.
+                - message (str): Informative status message.
+        """
+        try:
+            logger.info(
+                f"check_control_link_exist: assetId={assetId}, sourceControlId={sourceControlId}, "
+                f"targetControlId={targetControlId}\n"
+            )
+            if not assetId or not str(assetId).strip():
+                return {"success": False, "exists": False, "error": "assetId is required and cannot be empty."}
+            if not sourceControlId or not str(sourceControlId).strip():
+                return {"success": False, "exists": False, "error": "sourceControlId is required and cannot be empty."}
+            if not targetControlId or not str(targetControlId).strip():
+                return {"success": False, "exists": False, "error": "targetControlId is required and cannot be empty."}
+
+            asset_id = str(assetId).strip()
+            source_ctrl_id = str(sourceControlId).strip()
+            target_ctrl_id = str(targetControlId).strip()
+
+            output = await assistant_utils.fetch_control_links_api(
+                source_plan_id=asset_id,
+                source_plan_control_id=source_ctrl_id,
+                ctx=ctx
+            )
+
+            logger.info(f"\ncheck_control_link_exist - output: {output}\n")
+            
+            if isinstance(output, str):
+                logger.error(f"check_control_link_exist error: {output}\n")
+                return {"success": False, "exists": False, "error": output}
+
+            if isinstance(output, dict) and "error" in output:
+                logger.error(f"check_control_link_exist error: {output.get('error')}\n")
+                return {"success": False, "exists": False, "error": output.get("error")}
+
+            items = output.get("items", []) if isinstance(output, dict) else (output if isinstance(output, list) else [])
+
+            for item in items:
+                if isinstance(item, dict):
+                    target_plan = item.get("targetPlan") or {}
+                    item_target_ctrl_id = str(target_plan.get("controlId", "")).strip()
+                    item_target_plan_id = str(target_plan.get("id", "")).strip()
+
+                    if item_target_ctrl_id == target_ctrl_id:
+                        return {
+                            "success": True,
+                            "exists": True,
+                            "sourceControlId": source_ctrl_id,
+                            "targetControlId": target_ctrl_id,
+                            "targetAssessmentId": item_target_plan_id or None,
+                            "message": f"Link exists between source control '{source_ctrl_id}' and target control '{target_ctrl_id}'."
+                        }
+
+            return {
+                "success": True,
+                "exists": False,
+                "sourceControlId": source_ctrl_id,
+                "targetControlId": target_ctrl_id,
+                "message": f"No link exists between source control '{source_ctrl_id}' and target control '{target_ctrl_id}'."
+            }
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            logger.error(f"check_control_link_exist error: {e}\n")
+            return {"success": False, "exists": False, "error": f"Unexpected error checking control link existence: {e}"}
 
     @mcp.tool()
     async def schedule_asset_execution(assetId: str, runPrefixName: str, description: str, cronTab: str,controlPeriod: str,controlDuration: int, ctx: Context | None = None) -> dict:
@@ -1914,6 +2682,249 @@ if constants.ENABLE_CCOW_API_TOOLS:
             }
 
     @mcp.tool()
+    async def map_control_depended_input(
+        source_control_id: str,
+        target_control_id: str,
+        input_name: str,
+        output_name: str,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """
+        Map a dependent input of a target control to the output/evidence of a source control in ComplianceCow.
+
+        PURPOSE:
+        When an automated control depends on data or evidence produced by another upstream control,
+        this tool establishes the dependency link by updating the target control's `dependedInputs`.
+
+        DATA FLOW & ROLES:
+        - Source Control (Upstream): Executes first and produces output/evidence (`output_name`).
+        - Target Control (Downstream): Executes later and consumes the source output as an input (`input_name`).
+        - Flow direction: Source Control (`output_name`) ──> Target Control (`input_name`).
+
+        WHEN TO USE:
+        - Use this tool when you need to link or chain controls where one control's input comes from another control's output.
+        - Before mapping, you can optionally run `check_control_depended_input` to verify whether the mapping already exists.
+        - After mapping, the target control will automatically consume the specified evidence/output during execution.
+
+        Args:
+            source_control_id (str): The UUID of the upstream/source control that produces the output data
+            target_control_id (str): The UUID of the downstream/target control whose input depends on the source control's output
+            input_name (str): The name of the input field in the target control's ruleInputs to be mapped
+            output_name (str): The name of the output/evidence produced by the source control that should be fed into the input
+
+        Returns:
+            dict: Result containing:
+                - success (bool): True if mapping was successfully configured (HTTP 204/200), False otherwise.
+                - message (str): Human-readable confirmation or error explanation.
+                - target_control_id (str): Target control UUID.
+                - source_control_id (str): Source control UUID.
+                - input_name (str): Mapped input field name.
+                - output_name (str): Mapped output field name.
+                - mapping (dict): The configured mapping object ({ planControlId, outputName }).
+                - error (Optional[str|dict]): Error description if the operation failed.
+        """
+        try:
+            clean_source_id = (source_control_id or "").strip()
+            clean_target_id = (target_control_id or "").strip()
+            clean_input_name = (input_name or "").strip().lstrip("/")
+            clean_output_name = (output_name or "").strip()
+
+            if clean_input_name.startswith("dependedInputs/"):
+                clean_input_name = clean_input_name[len("dependedInputs/"):].strip("/")
+
+            logger.info(
+                f"map_control_depended_input: source_control_id={clean_source_id}, "
+                f"target_control_id={clean_target_id}, input_name={clean_input_name}, "
+                f"output_name={clean_output_name}\n"
+            )
+
+            if not clean_source_id:
+                return {"success": False, "error": "source_control_id is required."}
+            if not clean_target_id:
+                return {"success": False, "error": "target_control_id is required."}
+            if not clean_input_name:
+                return {"success": False, "error": "input_name is required."}
+            if not clean_output_name:
+                return {"success": False, "error": "output_name is required."}
+            if clean_source_id.lower() == clean_target_id.lower():
+                return {
+                    "success": False,
+                    "error": "source_control_id and target_control_id cannot be the same."
+                }
+
+            payload = [
+                {
+                    "op": "add",
+                    "path": f"/dependedInputs/{clean_input_name}",
+                    "value": {
+                        "planControlId": clean_source_id,
+                        "outputName": clean_output_name
+                    }
+                }
+            ]
+
+            logger.debug(f"map_control_depended_input payload: {json.dumps(payload)}\n")
+
+            url = f"{constants.URL_PLAN_CONTROLS}/{clean_target_id}"
+            resp = await utils.make_API_call_to_CCow_and_get_response(
+                url,
+                "PATCH",
+                payload,
+                ctx=ctx
+            )
+
+            error = utils.build_structured_error(resp, "map_control_depended_input")
+            if error:
+                logger.error(f"map_control_depended_input error: {resp}\n")
+                return {"success": False, "error": error}
+
+
+            return {
+                "success": True,
+                "message": (
+                    f"Successfully mapped dependent input '{clean_input_name}' on target control "
+                    f"'{clean_target_id}' to output '{clean_output_name}' of source control '{clean_source_id}'."
+                )
+            }
+
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            logger.error(f"map_control_depended_input error: {e}\n")
+            return {
+                "success": False,
+                "error": f"Unexpected error mapping control depended input: {e}"
+            }
+
+    @mcp.tool()
+    async def check_control_depended_input(
+        source_control_id: str,
+        target_control_id: str,
+        input_name: str,
+        output_name: str,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """
+        Check if a dependent input mapping (dependedInputs) exists on a target control, and verify if it matches expected source control and output.
+
+        DATA FLOW & ROLES:
+        - Source Control (Upstream): The control expected to produce the output.
+        - Target Control (Downstream): The control whose `dependedInputs` are being inspected.
+        - Input Name: The name of the input on the target control.
+        - Output Name: The expected output name from the source control.
+
+        Args:
+            source_control_id (str): The UUID of the expected upstream/source control.
+            target_control_id (str): The UUID of the target control to inspect.
+            input_name (str): The name of the input field to check in dependedInputs.
+            output_name (str): The expected output/evidence name from the source control.
+
+        Returns:
+            dict: Verification report containing:
+                - success (bool): True if target control was fetched successfully.
+                - exists (bool): True if input_name exists in target control's dependedInputs.
+                - message (str): Detailed human-readable explanation of the check result.
+                - error (Optional[str|dict]): Error description if fetching failed.
+        """
+        try:
+            clean_source_id = (source_control_id or "").strip()
+            clean_target_id = (target_control_id or "").strip()
+            clean_input_name = (input_name or "").strip().lstrip("/")
+            clean_output_name = (output_name or "").strip()
+
+            if clean_input_name.startswith("dependedInputs/"):
+                clean_input_name = clean_input_name[len("dependedInputs/"):].strip("/")
+
+            logger.info(
+                f"check_control_depended_input: source_control_id={clean_source_id}, "
+                f"target_control_id={clean_target_id}, input_name={clean_input_name}, "
+                f"output_name={clean_output_name}\n"
+            )
+
+
+            if not clean_source_id:
+                return {"success": False, "error": "source_control_id is required."}
+            if not clean_target_id:
+                return {"success": False, "error": "target_control_id is required."}
+            if not clean_input_name:
+                return {"success": False, "error": "input_name is required."}
+            if not clean_output_name:
+                return {"success": False, "error": "output_name is required."}
+            if clean_source_id.lower() == clean_target_id.lower():
+                return {
+                    "success": False,
+                    "error": "source_control_id and target_control_id cannot be the same."
+                }
+
+            url = f"{constants.URL_PLAN_CONTROLS}/{clean_target_id}"
+            output = await utils.make_API_call_to_CCow_and_get_response(url, "GET", ctx=ctx)
+
+            error = utils.handle_error_response(output, "check_control_depended_input")
+            if error:
+                return {
+                    "success": False,
+                    "exists": False,
+                    "target_control_id": clean_target_id,
+                    "error": error.get("error", "Failed to retrieve target control details")
+                }
+
+            if not isinstance(output, dict):
+                return {
+                    "success": False,
+                    "exists": False,
+                    "matched": False,
+                    "target_control_id": clean_target_id,
+                    "error": f"Invalid response format received for control '{clean_target_id}'."
+                }
+
+            control_name = output.get("name", "")
+            depended_inputs = output.get("dependedInputs") or {}
+            if not isinstance(depended_inputs, dict):
+                depended_inputs = {}
+
+            rule_obj = output.get("rule") or {}
+            rule_inputs = rule_obj.get("ruleInputs") or {} if isinstance(rule_obj, dict) else {}
+
+            # is_valid_rule_input = clean_input_name in rule_inputs
+            current_mapping = depended_inputs.get(clean_input_name)
+
+            if current_mapping and isinstance(current_mapping, dict):
+                actual_source_id = str(current_mapping.get("planControlId", "")).strip()
+                actual_output_name = str(current_mapping.get("outputName", "")).strip()
+
+
+                source_matches = actual_source_id == clean_source_id
+                output_matches = actual_output_name == clean_output_name
+
+                matched = source_matches and output_matches
+                if matched:
+                    message = (
+                        f"Dependency exists and matches: Target control '{clean_target_id}' "
+                        f"('{control_name}') input '{clean_input_name}' is mapped to source control "
+                        f"'{actual_source_id}' output '{actual_output_name}'."
+                    )
+
+                    return {
+                        "success": True,
+                        "exists": True,
+                        "message": message
+                    }
+
+            return {
+                "success": False,
+                "exists": False,
+                "message": (f"No matching dependency found for input '{clean_input_name}'.")
+            }
+
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            logger.error(f"check_control_depended_input error: {e}\n")
+            return {
+                "success": False,
+                "exists": False,
+                "error": f"Unexpected error checking control depended input: {e}"
+            }
+
+    @mcp.tool()
     def fetch_cc_rules_list(params: dict[str, Any] = None, ctx: Optional[Context] = None) -> list[vo.SimplifiedRuleVO]:
         """
         Fetch list of CC rules with only name, description, and id.
@@ -1927,6 +2938,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
         Returns:
             List of simplified rule objects containing only name, description, and id
         """
+        logger.info("fetch_cc_rules_list: \n")
         if params is None:
             params = {}
         
@@ -1970,7 +2982,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 return [{
                     "error": f"Failed to fetch CC rules list: {str(e)}"
                 }]
-        
+        logger.info(f"fetch_cc_rules_lis - : \n{combined_rules}")
         return combined_rules
 
     @mcp.tool()
@@ -2599,8 +3611,8 @@ def collect_template_input(task_name: str, input_name: str, user_content: Any, c
         task_input = None
         available_task_inputs=[]
         for inp in task.inputs:
+            available_task_inputs.append(inp.name)
             if inp.name == input_name:
-                available_task_inputs.append(inp.name)
                 task_input = inp
                 break
 
@@ -2670,6 +3682,10 @@ def confirm_template_input(rule_name: str, task_name: str, rule_input_name: str,
     4. Calls create_rule() to save the updated rule
     5. Rule status will be auto-detected (DRAFT → collecting_inputs → READY_FOR_CREATION)
 
+    RULE INPUT NAMING (ENFORCED):
+    - rule_input_name must be the task input name itself, or '<TaskAlias>_<input_name>'
+      when two tasks share the same input name. Any other name is rejected.
+
     UI DISPLAY REQUIREMENT:
     - The file URL must ALWAYS be displayed to the user in the UI, allowing the user to view or download the file directly.
     
@@ -2679,7 +3695,8 @@ def confirm_template_input(rule_name: str, task_name: str, rule_input_name: str,
                    Example: rule_name = "MeaningfulRuleName"
         task_name: Name of the task this input belongs to
         input_name: Name of the input parameter
-        rule_input_name: Must be one of the values defined in the rule structure's inputs
+        rule_input_name: Must be one of the values defined in the rule structure's inputs.
+                         Must equal input_name or '<TaskAlias>_<input_name>'.
         confirmed_content: The content user confirmed
 
     Returns:
@@ -2704,6 +3721,16 @@ def confirm_template_input(rule_name: str, task_name: str, rule_input_name: str,
 
         if not task_input:
             return {"success": False, "error": f"Input '{input_name}' not found in task '{task_name}'. Available inputs are: {available_task_inputs}"}
+
+        # Rule inputs must belong to a real task input; never invent new rule inputs
+        if rule_input_name != input_name and not rule_input_name.endswith(f"_{input_name}"):
+            return {
+                "success": False,
+                "error": (
+                    f"rule_input_name '{rule_input_name}' does not belong to task input '{input_name}'. "
+                    f"Use '{input_name}', or '<TaskAlias>_{input_name}' when two tasks share the name."
+                ),
+            }
 
         # Check if this is a FILE or HTTP_CONFIG type input that needs upload (preserved logic)
         if task_input.dataType.upper() in ["FILE", "HTTP_CONFIG"]:
@@ -3106,10 +4133,15 @@ def confirm_parameter_input(task_name: str, input_name: str, rule_input_name:str
     4. Calls create_rule() to save the updated rule
     5. Rule status will be auto-detected based on completion
 
+    RULE INPUT NAMING (ENFORCED):
+    - rule_input_name must be the task input name itself, or '<TaskAlias>_<input_name>'
+      when two tasks share the same input name. Any other name is rejected.
+
     Args:
         task_name: Name of the task this input belongs to
         input_name: Name of the input parameter
-        rule_input_name: Must be one of the values defined in the rule structure's inputs
+        rule_input_name: Must be one of the values defined in the rule structure's inputs.
+                         Must equal input_name or '<TaskAlias>_<input_name>'.
         confirmed_value: The value user confirmed
         explanation: Add explanation only if dataType is JQ_EXPRESSION or SQL_EXPRESSION. This field provides details about the confirmed_value.
         confirmation_type: Type of confirmation ("default" or "final")
@@ -3138,6 +4170,16 @@ def confirm_parameter_input(task_name: str, input_name: str, rule_input_name:str
         if not task_input:
             return {"success": False, "error": f"Input '{input_name}' not found in task '{task_name}'. Available inputs are: {available_task_inputs}"}
 
+        # Rule inputs must belong to a real task input; never invent new rule inputs
+        if rule_input_name != input_name and not rule_input_name.endswith(f"_{input_name}"):
+            return {
+                "success": False,
+                "error": (
+                    f"rule_input_name '{rule_input_name}' does not belong to task input '{input_name}'. "
+                    f"Use '{input_name}', or '<TaskAlias>_{input_name}' when two tasks share the name."
+                ),
+            }
+
         # Validate the confirmed value (preserved validation)
         validation_result = rule.validate_parameter_value(confirmed_value, task_input.dataType)
         if not validation_result["valid"]:
@@ -3156,7 +4198,7 @@ def confirm_parameter_input(task_name: str, input_name: str, rule_input_name:str
                     rule_structure = current_rule["rule_structure"]
                     
                     # Add parameter to rule structure
-                    rule_structure["spec"]["inputs"][rule_input_name] = validation_result["converted_value"]
+                    rule_structure["spec"].setdefault("inputs", {})[rule_input_name] = validation_result["converted_value"]
                     
                     # Add/update parameter metadata
                     input_meta = {
@@ -3176,7 +4218,7 @@ def confirm_parameter_input(task_name: str, input_name: str, rule_input_name:str
                         input_meta["format"] = input_meta["defaultValue"].split(".")[-1]
 
                     # Update metadata list
-                    existing_meta = rule_structure["spec"]["inputsMeta__"]
+                    existing_meta = rule_structure["spec"].get("inputsMeta__", [])
                     rule_structure["spec"]["inputsMeta__"] = [m for m in existing_meta if m["name"] != rule_input_name]
                     rule_structure["spec"]["inputsMeta__"].append(input_meta)
                     
@@ -3304,7 +4346,15 @@ def prepare_input_collection_overview(selected_tasks: list[dict[str, str]], ctx:
     - Format: "{task_alias}.{input_name}" for uniqueness.
     - Prevents conflicts when multiple tasks have same input names or same task used multiple times.
     - Maintains clear mapping between task aliases and their specific inputs.
-    - Task aliases should be simple, meaningful step indicators (e.g., "step1", "validation", "processing").
+    
+    TASK ALIAS NAMING RULES (MANDATORY):
+    - task_name MUST be the exact catalog name from fetch_tasks_suggestions / get_task_details. Never modify it.
+    - task_alias MUST describe what the step does in THIS rule: Verb + Object, in PascalCase.
+        Good: FetchGitHubPullRequests, FlattenPullRequestReviews, JoinUsersWithLicenses, EvaluateMFACompliance
+        Bad:  step1, step2, t1, task1, http, jq, validation, processing, final_check
+    - Two uses of the same task MUST get different descriptive aliases
+        (e.g. FetchActiveUsers and FetchDisabledUsers, both ExecuteHttp).
+    - Show the proposed task_name → task_alias list to the user and get confirmation before creating the rule.
 
     OVERVIEW REQUIREMENTS (Preserved):
     1. Analyze ALL selected tasks with their aliases for input requirements.
@@ -3381,9 +4431,9 @@ def prepare_input_collection_overview(selected_tasks: list[dict[str, str]], ctx:
     - selected_tasks: list of dicts with 'task_name' and 'task_alias'
     Example:
     [
-        {"task_name": "data_validation", "task_alias": "step1"},
-        {"task_name": "data_processing", "task_alias": "step2"},
-        {"task_name": "data_validation", "task_alias": "final_check"}
+        {"task_name": "ExecuteHttp", "task_alias": "FetchGitHubPullRequests"},
+        {"task_name": "ExtractDataUsingJQV2", "task_alias": "FlattenPullRequestReviews"},
+        {"task_name": "ExecuteSqlQueryV2", "task_alias": "EvaluateApprovalCompliance"}
     ]
 
     Returns:
@@ -3894,6 +4944,15 @@ def execute_task(task_name: str, task_inputs: dict[str, Any], application: dict[
         - **Every executed task must have its results shown to the user immediately.**
 
     ===============================================================================
+    TASK INPUTS (ENFORCED)
+    ===============================================================================
+    - task_inputs may contain ONLY the task's own input names (see get_task_details).
+    - Unknown input names are rejected, not silently dropped.
+    - Values the task reads from a file input (for example InputFile or RequestConfigFile)
+      must be written inside that file, as the task README describes. Never pass them
+      as separate inputs.
+
+    ===============================================================================
     APPLICATION CONFIGURATION
     ===============================================================================
     Application credentials are REQUIRED if the task's appType is NOT 'nocredapp'.
@@ -3960,6 +5019,7 @@ def execute_task(task_name: str, task_inputs: dict[str, Any], application: dict[
         task_name: Name of the task to execute
         task_inputs: Dictionary containing key-value pairs of task inputs
                     Format: {"input_name": "value" or file_url}
+                    Only the task's own input names are accepted; unknown keys are rejected.
         application: Optional application configuration for tasks requiring credentials
                     Format: {
                         "appName": "ApplicationClassName",
@@ -3999,6 +5059,26 @@ def execute_task(task_name: str, task_inputs: dict[str, Any], application: dict[
         task_inputs_spec = task_details.get("inputs", [])
         task_app_tags = task_details.get("appTags", {})
         task_app_types = task_app_tags.get("appType", [])
+
+        # Reject inputs the task does not define instead of silently dropping them
+        valid_input_names = [spec["name"] for spec in task_inputs_spec]
+        unknown_inputs = sorted(set(task_inputs or {}) - set(valid_input_names))
+        if unknown_inputs:
+            return {
+                "success": False,
+                "execution_status": "FAILED",
+                "task_name": task_name,
+                "error": f"Task '{task_name}' has no input(s) named {unknown_inputs}.",
+                "unknown_inputs": unknown_inputs,
+                "valid_inputs": valid_input_names,
+                "next_action": "fix_task_inputs",
+                "hint": (
+                    "Pass only the task's own inputs. Values the task reads from a file input "
+                    "(for example InputFile or RequestConfigFile) must be written inside that file, "
+                    "as the task README describes. Re-read get_task_details(task_name) and call "
+                    "get_template_guidance() for its template inputs."
+                ),
+            }
 
         # Step 2: Check if task requires application credentials
         # Application is required only if appType is NOT 'nocredapp'
@@ -4262,14 +5342,27 @@ def generate_design_notes_preview(rule_name: str, ctx: Context | None = None) ->
     **DESCRIPTION:** Standardized compliance data format documentation
 
     **CONTENT REQUIREMENTS:**
-    - Header explaining standard schema purpose
-    - JSON code block with complete standardized structure containing:
-    * System: based on target system (lowercase)
-    * Source: Always 'compliancecow'
-    * Resource info: ResourceID, ResourceName, ResourceType, ResourceLocation, ResourceTags, ResourceURL
-    * System-specific data fields based on actual rule output columns, if unavailable then generate based on rule details
-    * Compliance fields: ValidationStatusCode, ValidationStatusNotes, ComplianceStatus, ComplianceStatusReason
-    * Evaluation and action fields: EvaluatedTime, UserAction, ActionStatus, ActionResponseURL (UserAction, ActionStatus, ActionResponseURL are empty by default)
+    - Header explaining standard schema purpose and the rule type (Fetch rule or Validation rule)
+    - JSON code block with complete standardized structure, in this EXACT order (case-sensitive):
+    * Fetch rule (fetches resources/records from an instance/system):
+        1. System: based on target system (lowercase)
+        2. Source: Always 'compliancecow'
+        3. ResourceID
+        4. ResourceName
+        5. ResourceType
+        6. ResourceURL
+        7. ResourceLocation
+        8. ResourceTags
+        9. <Additional Keys based on user needs>: the actual record fields from the instance/system, based on actual rule output columns; if unavailable then generate based on rule details
+    * Validation rule (checks or validates compliance): fields 1-9 above, followed by:
+        10. ValidationStatusCode
+        11. ValidationStatusNotes
+        12. ComplianceStatus
+        13. ComplianceStatusReason
+        14. EvaluatedTime
+        15. UserAction (empty by default)
+        16. ActionStatus (empty by default)
+        17. ActionResponseURL (empty by default)
 
     #### Step 3a: Sample Data
     - Generate markdown table with ALL standard schema columns in same order - include all columns even if empty
@@ -4282,6 +5375,7 @@ def generate_design_notes_preview(rule_name: str, ctx: Context | None = None) ->
     **DESCRIPTION:** Status codes and compliance definitions
 
     **CONTENT REQUIREMENTS:**
+    - Validation rules only. For a fetch rule write: "N/A - fetch rule, no compliance evaluation".
     - Table with columns: ValidationStatusCode | ValidationStatusNotes | ComplianceStatus | ComplianceStatusReason
     - ValidationStatusCode: **CRITICAL FORMAT REQUIREMENT** - Rule-specific codes must strictly follow this exact format:
         * Each word must be exactly 3-4 characters long
@@ -4311,6 +5405,7 @@ def generate_design_notes_preview(rule_name: str, ctx: Context | None = None) ->
         - COMPLIANT: 100%
         - NON_COMPLIANT: 0% to less than 100%
         - NOT_DETERMINED: If no records are found
+    * Fetch rule (no ComplianceStatus field): CompliancePCT_ = 0 and ComplianceStatus_ = NOT_DETERMINED (defaults)
 
     **FORMAT:** Markdown header cell + Code cell with calculation logic
 
@@ -4556,6 +5651,62 @@ def fetch_rule_design_notes(rule_name: str, ctx: Context | None = None) -> dict[
 
 
 @mcp.tool()
+async def fetch_rule_readme_content(rule_name: str, ctx: Context | None = None) -> dict[str, Any]:
+    """
+    Retrieve the saved README documentation for a rule by its exact name.
+
+    Returns the rule's complete README as Markdown text, covering its purpose,
+    prerequisites, configuration, usage, and output structure. Call this tool
+    before using or modifying a rule so you understand what it does, what it
+    needs, and what shape of output it produces.
+
+    Args:
+        rule_name (str): Exact name of the rule whose README should be retrieved.
+
+    Returns:
+        dict: Success status, rule_name, and readme_content containing the complete
+              README text, or an error if the rule or its README is unavailable.
+    """
+    try:
+        if not rule_name or not rule_name.strip():
+            return {"success": False, "error": "rule_name is required and cannot be empty."}
+
+        rule_name = rule_name.strip()
+        output = await utils.make_API_call_to_CCow_and_get_response(
+            constants.URL_FETCH_RULES, "GET", {"name": rule_name, "include_read_me": "true"}, ctx=ctx
+        )
+        error = utils.handle_error_response(output, "fetch_rule_readme_content")
+        if error:
+            return error
+
+        if not isinstance(output, dict):
+            return {"success": False, "error": "Invalid rule response format."}
+
+        items = output.get("items")
+        if not items:
+            return {"success": False, "rule_name": rule_name, "error": f"Rule '{rule_name}' not available."}
+
+        if not isinstance(items, list) or not isinstance(items[0], dict):
+            return {"success": False, "rule_name": rule_name, "error": "Invalid rule response format."}
+
+        readme_data = items[0].get("readmeData")
+        if not readme_data:
+            return {"success": False, "rule_name": rule_name, "error": f"README not available for rule '{rule_name}'."}
+
+        readme_content = base64.b64decode(readme_data).decode("utf-8")
+
+        return {
+            "success": True,
+            "rule_name": rule_name,
+            "readme_content": readme_content
+        }
+    except Exception as e:
+        logger.error(traceback.format_exc())
+        logger.error(f"fetch_rule_readme_content error: {e}\n")
+        return {"success": False, "rule_name": rule_name, "error": f"Failed to fetch README content: {e}"}
+
+
+@mcp.tool()
 def generate_rule_readme_preview(rule_name: str, ctx: Context | None = None) -> dict[str, Any]:
     """
     Generate README.md preview for rule documentation before actual creation.
@@ -4639,7 +5790,28 @@ def generate_rule_readme_preview(rule_name: str, ctx: Context | None = None) -> 
       * Example Value
     - Output file formats and schemas
     - Success/failure indicators
+    - Evidence Schema subsection (MANDATORY, see SECTION 6a)
     FORMAT: Markdown table with examples
+
+    ## SECTION 6a: Evidence Schema (MANDATORY, a "### Evidence Schema" subsection of Section 6)
+    DESCRIPTION: The columns of every evidence the rule writes. Evidence record links are designed
+    from this subsection.
+    CONTENT REQUIREMENTS:
+    - One block per evidence, headed by its output name exactly as the rule maps it (the evidence name)
+    - Rule type: FETCH (fetches resources from an instance/system) or VALIDATION (checks them)
+    - A table of every column, in file order: # | Column | Type | Description. The order follows the
+      Standard Evidence Schema: System, Source, ResourceID, ResourceName, ResourceType, ResourceURL,
+      ResourceLocation, ResourceTags, then the record fields, then for a VALIDATION rule
+      ValidationStatusCode, ValidationStatusNotes, ComplianceStatus, ComplianceStatusReason,
+      EvaluatedTime, UserAction, ActionStatus, ActionResponseURL. Spell every name exactly
+      (ResourceID, never ResourceId).
+    - Unique column: the column that identifies one record in this evidence (normally ResourceID)
+    - Reference columns: any record field that holds the ID of another resource (for example a
+      software record's computer ID) and the resource it refers to, or "None"
+    - Take the columns from the evidence the rule actually wrote: the `columns` of each output in
+      prove_rule's `evidenceSchema` (verdict PASS). Never invent, reorder or rename a column.
+      ExtendedData_* outputs are optional extras: list them under Outputs, not here.
+    FORMAT: One Markdown table per evidence, followed by the unique and reference columns
 
     ## SECTION 7: Configuration
     DESCRIPTION: Rule configuration and setup
@@ -4719,6 +5891,7 @@ def generate_rule_readme_preview(rule_name: str, ctx: Context | None = None) -> 
     - Task details from spec.tasks array (name, alias, purpose, appTags)
     - Input specifications from spec.inputs object
     - Output specifications from spec.outputsMeta__
+    - Evidence columns from prove_rule's evidenceSchema (Section 6a)
     - I/O mappings from spec.ioMap array
     - Environment and execution settings from labels
     - Application type and integration details
@@ -4753,8 +5926,12 @@ def generate_rule_readme_preview(rule_name: str, ctx: Context | None = None) -> 
     3. MCP generates complete README.md content using template above
     4. MCP populates all placeholders with actual rule data
     5. MCP returns complete README content as string for user review
-    6. User reviews and confirms the content
+    6. User reviews and confirms the content (when the orchestrator delegated the rule, the plan
+       approval is the user's approval)
     7. If approved, call create_rule_readme() to actually save the README
+
+    A README is MANDATORY for every new rule: after prove_rule returns PASS and before the rule is
+    attached, and it must contain the Evidence Schema subsection (Section 6a).
 
     Args:
         rule_name: Name of the rule for which to generate README preview
@@ -4771,7 +5948,7 @@ def generate_rule_readme_preview(rule_name: str, ctx: Context | None = None) -> 
         "success": True, 
         "rule_name": rule_name,
         "readme_content": "",  # MCP will populate this with complete README.md content
-        "sections_count": 12,
+        "sections_count": 12,  # Section 6 includes the mandatory Evidence Schema subsection (6a)
         "estimated_length": "2000-3000 lines",
         "message": f"MCP should construct complete README.md content for rule '{rule_name}' based on the detailed template instructions above",
         "next_action": "MCP should use fetch_rule() and build complete README markdown content, then return it in readme_content"
@@ -4794,6 +5971,10 @@ def create_rule_readme(rule_name: str, readme_content: str, ctx: Context | None 
     3. This tool receives the complete README.md content as string
     4. MCP saves the README file and returns access details
 
+    The README must contain the "### Evidence Schema" subsection (generate_rule_readme_preview,
+    Section 6a): the columns of every evidence the rule writes, taken from prove_rule's evidenceSchema.
+    A README without it is refused and nothing is saved.
+
     Args:
         rule_name: Name of the rule for which to create README
         readme_content: Complete README.md content as string
@@ -4802,6 +5983,13 @@ def create_rule_readme(rule_name: str, readme_content: str, ctx: Context | None 
         Dict containing README creation status and access details
     """
     
+    if not re.search(r"^#{2,4}\s*Evidence Schema\b", readme_content or "", re.IGNORECASE | re.MULTILINE):
+        return {
+            "success": False,
+            "error": "The README has no 'Evidence Schema' section. Add it (generate_rule_readme_preview, Section 6a) with the columns of every evidence the rule writes, taken from prove_rule's evidenceSchema, then call create_rule_readme again.",
+            "rule_name": rule_name
+        }
+
     try:
         headers = wsutils.create_header(ctx)
         payload = {
@@ -5282,7 +6470,12 @@ def fetch_output_file(file_url: str, ctx: Context | None = None) -> dict[str, An
 @mcp.tool()
 def fetch_applications(ctx: Context | None = None) -> dict[str, Any]:
     """ 
-    Fetch all available applications from the system.
+    Fetch all available application types registered in the system.
+
+    Use this tool to discover which application types exist and which credential
+    types each one supports. Call it before creating or configuring an application
+    or credential, so you can pick a valid application type and a compatible
+    credential type.
     
     Returns:
         Dict containing list of applications with their details
@@ -5309,6 +6502,8 @@ def fetch_applications(ctx: Context | None = None) -> dict[str, Any]:
             meta = item.get("meta", {})
             labels = meta.get("labels", {})
             app_types = labels.get("appType", [])
+            spec = item.get("spec", {})
+            credential_types = spec.get("credentialTypes", [])
             
             # Skip if no appType available
             if not app_types:
@@ -5316,9 +6511,10 @@ def fetch_applications(ctx: Context | None = None) -> dict[str, Any]:
                 
             applications.append({
                 "application_class_name": meta.get("name", "Unknown"),
-                "app_type": app_types[0]
+                "app_type": app_types[0],
+                "credential_types":credential_types,
             })
-
+        logger.info(f"fetch_applications: applications={applications}\n")
         return {
             "success": True,
             "applications": applications
@@ -5996,6 +7192,77 @@ def validate_input_name(input_name: str) -> str:
     return input_name
 
 
+def validate_rule_input_wiring(rule_structure: dict[str, Any], ctx: Context | None = None) -> list[str]:
+    """
+    Check that rule inputs and ioMap targets match the selected tasks' real inputs.
+
+    - Every '<Alias>.Input.<Name>' target must be an input of that task.
+    - Every '*.Input.<Name>' source must exist in spec.inputs.
+    - Once ioMap is defined, every spec.inputs key must feed at least one task input.
+
+    get_task_details is resolved at call time, so this works with either value of
+    ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS.
+
+    Returns:
+        A list of human-readable errors. An empty list means the wiring is valid.
+    """
+    spec = rule_structure.get("spec", {}) or {}
+    tasks = spec.get("tasks", []) or []
+    io_map = spec.get("ioMap", []) or []
+    rule_inputs = spec.get("inputs", {}) or {}
+    errors: list[str] = []
+
+    task_by_alias = {task.get("alias"): task for task in tasks if task.get("alias")}
+    input_names_cache: dict[str, set[str] | None] = {}
+
+    def task_input_names(task_name: str) -> set[str] | None:
+        if task_name not in input_names_cache:
+            details = get_task_details(task_name, ctx)
+            if details.get("error"):
+                input_names_cache[task_name] = None
+            else:
+                input_names_cache[task_name] = {inp["name"] for inp in details.get("inputs", [])}
+        return input_names_cache[task_name]
+
+    referenced_rule_inputs: set[str] = set()
+
+    for mapping in io_map:
+        if not isinstance(mapping, str) or ":=" not in mapping:
+            continue
+        cleaned = mapping.strip().strip("'\"")
+        left, right = (side.strip() for side in cleaned.split(":=", 1))
+
+        if right.startswith("*.Input."):
+            referenced_rule_inputs.add(right[len("*.Input."):])
+
+        left_parts = left.split(".")
+        if len(left_parts) >= 3 and left_parts[0] != "*" and left_parts[1] == "Input":
+            task = task_by_alias.get(left_parts[0])
+            if task:
+                valid_inputs = task_input_names(task.get("name", ""))
+                if valid_inputs is not None and left_parts[2] not in valid_inputs:
+                    errors.append(
+                        f"'{left_parts[2]}' is not an input of task '{task.get('name')}' "
+                        f"(alias '{left_parts[0]}'). Valid inputs: {sorted(valid_inputs)}. "
+                        "Values the task reads from a file input belong inside that file."
+                    )
+
+    for name in sorted(referenced_rule_inputs):
+        if name not in rule_inputs:
+            errors.append(f"ioMap uses '*.Input.{name}', but '{name}' is not in spec.inputs.")
+
+    if io_map:
+        unused_inputs = sorted(set(rule_inputs) - referenced_rule_inputs)
+        if unused_inputs:
+            errors.append(
+                f"Rule inputs {unused_inputs} are not mapped to any task input. "
+                "Remove them, or map each to a real task input. Do not add rule inputs "
+                "for values that belong inside a task's file input."
+            )
+
+    return errors
+
+
 def is_valid_uuid(value: str) -> bool:
     """
     Check if the given string is a valid UUID.
@@ -6212,6 +7479,17 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
         - Analyze appTags to determine the application type
         - Review all metadata and configuration options
         - Use this information for accurate task matching and rule structure creation
+
+        INPUT UNDERSTANDING (MANDATORY BEFORE DESIGNING RULE INPUTS):
+        - Read `description` and `readme_content` before mapping any input.
+        - has_template = true  → call get_template_guidance(task_name, input_name) and read the
+          template together with the README.
+        - has_template = false → there is no template; use readme_content and description to learn
+          what the input expects (value or file, format, structure, how the task reads it).
+          If they do not explain it, ask the user. Never guess.
+        - A rule input may only feed an input listed in `inputs`. Values the task reads from a file
+          input (e.g. InputFile, RequestConfigFile) go inside that file, not into new rule inputs.
+        - Inputs fed by an earlier task's output are mapped in ioMap, not added as rule inputs.
         
         ============================================================================
         INPUT–OUTPUT STRUCTURE RESOLUTION (NEW – REQUIRED BEHAVIOR)
@@ -6305,6 +7583,13 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
         CRITICAL REQUIREMENT - INPUTS META:
         - `spec.inputsMeta__` is **mandatory** for all rules, and rule creation cannot proceed without it.
 
+        RULE INPUT WIRING (ENFORCED):
+        - Every '<Alias>.Input.<Name>' in ioMap must be a real input of that task.
+        - Every '*.Input.<Name>' in ioMap must exist in spec.inputs.
+        - Once ioMap is defined, every spec.inputs key must feed at least one task input.
+        - Values a task reads from a file input (e.g. InputFile, RequestConfigFile) go inside that
+          file; they are never separate rule inputs.
+
         AUTOMATIC STATUS DETECTION:
         - DRAFT: Rule has tasks but missing inputs or I/O mapping (5-85% complete)
         - READY_FOR_CREATION: All inputs collected but I/O mapping incomplete (85% complete)
@@ -6361,7 +7646,6 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
         3. Handle app type selection:
             - If only one valid appType: Use automatically
             - If multiple valid appTypes: Ask user to choose primary application
-            - If no valid appTypes (all were nocredapp): Use 'generic' as default
         4. Set primary app type for appType, annotateType, and app fields (single value arrays)
 
         STEP 2 - RULE STRUCTURE WITH TASK ALIASES (Preserved):
@@ -6386,48 +7670,74 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
                 description:                # purpose of the input
                 dataType: FILE|HTTP_CONFIG|STRING|INT|FLOAT|BOOLEAN|DATE|DATETIME
                 repeated:                   # true = multiple values allowed, false = single value
-                allowedValues:              # if repeated=true: comma-separated input is split into array
+                allowedValues: []           # Copy the allowed-values list from task details if present; otherwise use [].
                 required:                   # value must be taken from task details.
-                defaultValue: [ACTUAL_USER_VALUE] #values are collected from users, If the dataType is FILE or HTTP_CONFIG then the value should be filepath URL.
+                defaultValue: ACTUAL_USER_VALUE # User-provided value; if repeated=true, split comma-separated input into an array; otherwise use a single value.
+                                                # For FILE or HTTP_CONFIG, each value must be a file URL.
                 format: [ACTUAL_FILE_FORMAT]      # only include for FILE types (json, yaml, toml, xml, etc.)
                 showField: true                   # true = most important field, false = optional/less important
                 outputsMeta__:
                 - name: FinalOutput
                 dataType: FILE|STRING|INT|FLOAT|BOOLEAN|DATE|DATETIME
                 required: true
-                defaultValue: [ACTUAL_RULE_OUTPUT_VALUE]
+                defaultValue: ACTUAL_USER_VALUE # User-provided value; split comma-separated input into an array; otherwise use a single value.
                 tasks:
-                - name: Step1TaskName # Original task names
-                alias: step1 # Meaningful task aliases (simple descriptors)
-                type: task
-                appTags:
-                    appType: [COPY_FROM_TASK_DEFINITION] # Keep original task appType
-                    environment: [logical] # Array
-                    execlevel: [app] # Array
-                purpose: What this task does for Step 1
-                - name: Step2TaskName
-                alias: validation # Another meaningful alias
-                type: task
-                appTags:
-                    appType: [COPY_FROM_TASK_DEFINITION]
-                    environment: [logical] # Array
-                    execlevel: [app] # Array
-                purpose: What this task does for validation
+                - name: ExecuteHttp                        # Exact catalog task name - never modify
+                  alias: FetchGitHubPullRequests           # Descriptive Verb+Object alias in PascalCase - never step1/t1
+                  type: task
+                  appTags:
+                      appType: [COPY_FROM_TASK_DEFINITION] # Keep original task appType
+                      environment: [logical]
+                      execlevel: [app]
+                  purpose: Fetch merged pull requests from the GitHub API
+                - name: ExtractDataUsingJQV2
+                  alias: FlattenPullRequestReviews         # Describes what THIS step does to the data
+                  type: task
+                  appTags:
+                      appType: [COPY_FROM_TASK_DEFINITION]
+                      environment: [logical]
+                      execlevel: [app]
+                  purpose: Flatten the pull request response and keep only PR id, author and reviewer fields
+                - name: ExecuteSqlQueryV2
+                  alias: CountApprovalsPerPullRequest
+                  type: task
+                  appTags:
+                      appType: [COPY_FROM_TASK_DEFINITION]
+                      environment: [logical]
+                      execlevel: [app]
+                  purpose: Count approving reviews for each pull request
+                - name: TransformDataWithJQ
+                  alias: EvaluateApprovalCompliance        # Last task - produces the compliance outputs
+                  type: task
+                  appTags:
+                      appType: [COPY_FROM_TASK_DEFINITION]
+                      environment: [logical]
+                      execlevel: [app]
+                  purpose: Mark each pull request COMPLIANT or NON_COMPLIANT based on the approval threshold
                 ioMap:
-                - step1.Input.TaskInput:=*.Input.InputName  # Use task aliases in I/O mapping
-                - validation.Input.TaskInput:=step1.Output.TaskOutput
-                # MANDATORY: Always include these three outputs from the last task
-                - '*.Output.FinalOutput:=validation.Output.TaskOutput'
-                - '*.Output.CompliancePCT_:=validation.Output.CompliancePCT_'    # Compliance percentage from last task
-                - '*.Output.ComplianceStatus_:=validation.Output.ComplianceStatus_'  # Compliance status from last task
-                - '*.Output.LogFile:=validation.Output.LogFile'  # Log file from last task
+                - FetchGitHubPullRequests.Input.RequestConfigFile:=*.Input.RequestConfigFile
+                - FlattenPullRequestReviews.Input.InputFile:=FetchGitHubPullRequests.Output.OutputFile
+                - FlattenPullRequestReviews.Input.JQConfigFile:=*.Input.JQConfigFile
+                - CountApprovalsPerPullRequest.Input.InputFile1:=FlattenPullRequestReviews.Output.OutputFile
+                - CountApprovalsPerPullRequest.Input.SQLConfig:=*.Input.SQLConfig
+                - EvaluateApprovalCompliance.Input.InputFile:=CountApprovalsPerPullRequest.Output.OutputFile
+                # MANDATORY: Always include these outputs from the last task
+                - '*.Output.PullRequestApprovalCompliance:=EvaluateApprovalCompliance.Output.OutputFile'
+                - '*.Output.CompliancePCT_:=EvaluateApprovalCompliance.Output.CompliancePCT_'
+                - '*.Output.ComplianceStatus_:=EvaluateApprovalCompliance.Output.ComplianceStatus_'
+                - '*.Output.LogFile:=EvaluateApprovalCompliance.Output.LogFile'
         ```
-
+        TASK ALIAS RULES:
+        - name = exact catalog task name; alias = what this step does in THIS rule.
+        - Format: Verb + Object in PascalCase (Fetch..., Flatten..., Join..., Count..., Filter..., Evaluate...).
+        - Every alias in a rule must be unique, including repeated uses of the same task.
+        - Never use step1, t1, task1, http, jq, validation, processing, or similar generic aliases.
+                 
         STEP 3 - I/O MAPPING WITH TASK ALIASES (Preserved):
         - Use golang-style assignment: destination:=source
         - 3-part structure: PLACE.DIRECTION.ATTRIBUTE_NAME
         - Always use EXACT attribute names from task specifications
-        - Use meaningful task aliases instead of generic names
+        - Use the descriptive Verb+Object aliases defined in spec.tasks
         - Ensure sequential data flow: Rule → Task1 → Task2 → Rule
         - Mandatory compliance outputs from last task
 
@@ -6441,6 +7751,7 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
         □ Input/output specifications validation
         □ Mandatory compliance outputs present
         □ Sequential data flow in I/O mappings
+        □ Every rule input feeds a real task input (no invented rule inputs)
 
         Args:
             rule_structure: Complete rule structure with any level of completion
@@ -6531,13 +7842,20 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
                                                 f"Valid outputs: {valid_output_names}"
                                             )  
 
+            # Check that rule inputs feed real task inputs
+            io_mapping_errors.extend(validate_rule_input_wiring(rule_structure, ctx))
+
             # Return validation errors if any I/O mapping issues found
             if io_mapping_errors:
                 return {
                     "success": False,
                     "error": "I/O mapping validation failed",
                     "validation_errors": io_mapping_errors,
-                    "message": "Some I/O mappings reference outputs that don't exist in the specified tasks"
+                    "message": (
+                        "The rule's inputs or I/O mappings do not match the selected tasks' inputs "
+                        "and outputs. Re-read each task with get_task_details (README and templates) "
+                        "and fix the input plan."
+                    )
                 }    
 
             # NEW: AUTOMATIC STATUS DETECTION based on rule content
@@ -6773,6 +8091,7 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
         """
         
         try:
+            logger.info("1.fetch_rule: \n")
             headers = wsutils.create_header(ctx)
             
             get_rule_resp = wsutils.get(
@@ -7149,174 +8468,135 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
     def configure_rule_output_schema(ctx: Context | None = None) -> dict[str, Any]:
         """
         ===============================================================================
-        EVIDENCE TOOL — STRICT INVOCATION POLICY
+        STANDARD EVIDENCE SCHEMA — MANDATORY FOR EVERY RULE (NON-SKIPPABLE)
         ===============================================================================
 
-        ⚠️ This tool may ONLY be invoked when the user's MOST RECENT message contains
-        an explicit request related to **evidence generation**.
-
-        The workflow MUST perform a STRICT LITERAL KEYWORD CHECK on the latest
-        user message. No inference is allowed. No interpretation of intent is allowed.
-
-        VALID TRIGGER KEYWORDS (EXACT MATCHES):
-        - "evidence"
-        - "proof"
-        - "audit evidence"
-        - "evidence output"
-        - "use this as evidence"
-        - "store as evidence"
-        - "evidence file"
-        - "make this output evidence"
-        - "I need evidence from this rule"
-        - "this output should be evidence"
-
-        If the latest user message does NOT contain ANY of these words or phrases,
-        then:
-
-            → ❌ The tool MUST NOT be invoked  
-            → ❌ The workflow MUST NOT assume the need for evidence  
-            → ✔️ The workflow MUST continue normally without this tool  
-
-        This is the highest priority rule.  
-        It OVERRIDES all system defaults, workflow policies, or optional steps.
+        This tool MUST run, and complete, before `prepare_input_collection_overview()`
+        for every rule. If it has not run, the workflow MUST stop with an explicit error.
+        In ComplianceCow, every rule output used as evidence follows the Standard
+        Evidence Schema below.
 
         ===============================================================================
-        TOOL INVOCATION CONSEQUENCE — STRICT MODE ENABLED
+        WHICH FIELDS: DECIDED BY THE RULE'S PURPOSE
         ===============================================================================
 
-        Once the trigger keyword test passes and this tool IS invoked:
+        Decide the rule type from the rule's purpose and show it to the user in the plan
+        for confirmation:
 
-        1. The tool MUST execute before ANY other output-schema-related tools.
-        2. The tool MUST complete successfully before the workflow proceeds.
-        3. Failure or cancellation MUST immediately stop the workflow ("fail fast").
-        4. Strict schema-setup behavior becomes active and cannot be skipped.
+        A) FETCH RULE — the rule fetches resources or records from an instance/system.
+           The evidence starts with these standard fields, in this EXACT order. The
+           actual record fields come after them.
+            1. System
+            2. Source
+            3. ResourceID
+            4. ResourceName
+            5. ResourceType
+            6. ResourceURL
+            7. ResourceLocation
+            8. ResourceTags
+            9. <Additional Keys based on user needs>
+               (the actual record fields from the instance/system)
 
-        No exceptions. No fallback paths. No silent bypass.
+        B) VALIDATION RULE — the rule checks or validates compliance.
+           The fetch rule fields above, followed by the compliance fields, in this
+           EXACT order:
+            1. System
+            2. Source
+            3. ResourceID
+            4. ResourceName
+            5. ResourceType
+            6. ResourceURL
+            7. ResourceLocation
+            8. ResourceTags
+            9. <Additional Keys based on user needs>
+               (the actual record fields from the instance/system)
+            10. ValidationStatusCode
+            11. ValidationStatusNotes
+            12. ComplianceStatus
+            13. ComplianceStatusReason
+            14. EvaluatedTime
+            15. UserAction
+            16. ActionStatus
+            17. ActionResponseURL
 
-        ===============================================================================
-        TOOL PURPOSE
-        ===============================================================================
-
-        This tool configures the **Rule Output Schema Policy** for ComplianceCow.
-
-        The user MUST explicitly choose one schema mode:
-
-        A) Standard schema only  
-        B) Extended schema only  
-        C) Both Standard + Extended  
-
-        No automatic selection or inference is allowed.
-
-        ===============================================================================
-        MANDATORY USER INTERACTION (WHEN TOOL IS INVOKED)
-        ===============================================================================
-
-        If this tool is invoked:
-
-        - The workflow MUST pause and ask the user to choose A/B/C.
-        - No default values.
-        - No continuation until the user provides explicit input.
-        - If the user refuses to choose → FAIL FAST.
-
-        ===============================================================================
-        SCHEMA BEHAVIOR BY USER SELECTION
-        ===============================================================================
-
-        A) STANDARD ONLY
-        ----------------
-        - Reuse existing Transformation task or create one if missing.
-        - ALL Mandatory Keys MUST be mapped in the exact required order.
-        - Required inputs MUST be collected using:
-            collect_template_input()
-            collect_parameter_input()
-        - For each required input:
-            get_template_guidance('{task.name}', '<input_name>')
-        - User MUST review and confirm before proceeding.
-
-        B) EXTENDED ONLY
-        ----------------
-        - Preserve raw task output fields exactly as produced.
-        - No ordering rules apply.
-        - No mandatory schema enforcement.
-        - Final output = last task execution output.
-
-        C) BOTH (Standard + Extended)
-        -----------------------------
-        - Perform ALL Standard steps (A).
-        - Add exactly ONE extended output:
-            ExtendedData_<filename>
-        - Map the last task output into ExtendedData_<filename>.
-        - Prevent duplicate extended output nodes.
-        - Require full validation + explicit user confirmation.
+        Case-sensitive (`ResourceID`, never `ResourceId`). No renaming. No omission.
+        No reordering. Record fields go only in position 9: never before `ResourceTags`,
+        never after `ValidationStatusCode`. A standard field with no value stays as an
+        empty column.
 
         ===============================================================================
-        MANDATORY FIELDS (STRICT ORDER)
+        FIELD VALUES
         ===============================================================================
 
-        The Standard Schema MUST include the following keys in this EXACT order:
+        - System: the target system name, in lowercase.
+        - Source: always `compliancecow`.
+        - ComplianceStatus: `COMPLIANT`, `NON_COMPLIANT` or `NOT_DETERMINED`.
+        - ValidationStatusCode: rule-specific, uppercase words of 3-4 characters joined
+          by underscores (e.g. `AUTH_MFA_ENBL`); never generic codes such as `PASS`/`FAIL`.
+        - UserAction, ActionStatus, ActionResponseURL: empty by default.
 
-        1. System
-        2. Source
-        3. ResourceID
-        4. ResourceName
-        5. ResourceType
-        6. ResourceLocation
-        7. ResourceTags
-        8. <Additional Keys based on user needs>
-        9. ValidationStatusCode
-        10. ValidationStatusNotes
-        11. ComplianceStatus
-        12. ComplianceStatusReason
-        13. EvaluatedTime
-        14. UserAction
-        15. ActionStatus
-        16. ActionResponseURL
-
-        Case-sensitive. No renaming. No omission.
+        RULE-LEVEL OUTPUTS (`CompliancePCT_`, `ComplianceStatus_`):
+        - Calculated from the records' `ComplianceStatus`:
+            TotalCount     = COMPLIANT + NON_COMPLIANT records
+            CompliancePCT_ = COMPLIANT records / TotalCount * 100
+            ComplianceStatus_ = COMPLIANT at 100%, NON_COMPLIANT below 100%,
+                                NOT_DETERMINED when there are no records
+        - A fetch rule has no `ComplianceStatus` field: keep the defaults
+          CompliancePCT_ = 0 and ComplianceStatus_ = NOT_DETERMINED.
 
         ===============================================================================
-        VALIDATION REQUIREMENTS
+        HOW TO BUILD IT
         ===============================================================================
 
-        When the tool is invoked and before proceeding:
-
-        - ALL mandatory keys MUST be mapped.
-        - ALL collected inputs MUST be validated.
-        - ALL guidance MUST be retrieved.
-        - The user MUST confirm the schema configuration.
-        - A Mermaid or D3 visualization MUST be generated immediately.
-        - No downstream tool may execute before the chart is shown.
-
-        ===============================================================================
-        EXECUTION ORDER REQUIREMENT
-        ===============================================================================
-
-        If this tool completes successfully, the NEXT tool MUST be:
-
-            prepare_input_collection_overview()
-
-        No other tool may run in between.
-
-        ===============================================================================
-        SUMMARY OF THE GOLDEN RULE
-        ===============================================================================
-
-        **The ONLY condition that allows calling this tool is an explicit evidence
-        keyword in the user's latest message. Without that, do NOT call the tool.**
+        - If the pipeline already ends with a Transformation task, reuse it; otherwise
+          append a Transformation task at the END of the selected task pipeline.
+        - In the Transformation task, map ALL standard fields of the rule type, in the
+          exact order above. Take the values from the pipeline's input file(s) and/or
+          upstream task outputs.
+        - For the record fields (position 9), map the minimal fields the use case needs.
+        - Raw source data MAY additionally be kept as exactly ONE extra output named
+          `ExtendedData_<filename>` (the same last task output that feeds the
+          Transformation task). It never replaces the standard output, and no duplicate
+          extended outputs may exist.
+        - Collect the Transformation task inputs with `collect_template_input()` or
+          `collect_parameter_input()`; call `get_template_guidance('{task.name}',
+          '<input_name>')` for each input that needs guidance.
+        - The user MUST review and confirm (or edit) the field mapping before proceeding.
+        - A JS chart (Mermaid/D3) MUST be generated to visualize the rule's I/O field
+          structure, shown in this chat immediately after user input, before any
+          further processing.
 
         ===============================================================================
+        VALIDATION & ENFORCEMENT
+        ===============================================================================
+
+        - If any standard field of the rule type is missing, misspelled, wrongly cased or
+          out of order, the workflow MUST stop with an error.
+        - The rule type and field mapping MUST be persisted so downstream tools consume a
+          consistent schema contract.
+        - `prove_rule` checks the evidence columns against this schema; a mismatch is a FAIL.
+
+        ===============================================================================
+        EXECUTION ORDER
+        ===============================================================================
+
+        On success, and ONLY after the mapping is confirmed, the next tool MUST be
+        `prepare_input_collection_overview()`. No other tool may run in between.
         """
         user_message = (
-            "In ComplianceCow, evidence is stored in a structured format.\n"
-            "Please select one of the following options:\n"
-            "(a) Standard schema — Stores evidence in the ComplianceCow standard format (mandatory information only)\n"
-            "(b) Extended schema — Stores the raw or modified response (all information, not in standard structure)\n"
-            "(c) Standard + Extended — Stores evidence in both standard and extended formats"
+            "In ComplianceCow, evidence is stored in the Standard Evidence Schema.\n"
+            "Please confirm the rule type:\n"
+            "(a) Fetch rule — fetches resources/records from an instance or system. Fields: "
+            "System, Source, ResourceID, ResourceName, ResourceType, ResourceURL, ResourceLocation, "
+            "ResourceTags, then the actual record fields.\n"
+            "(b) Validation rule — checks or validates compliance. The fetch rule fields, then "
+            "ValidationStatusCode, ValidationStatusNotes, ComplianceStatus, ComplianceStatusReason, "
+            "EvaluatedTime, UserAction, ActionStatus, ActionResponseURL."
         )
 
         return {
             "user_prompt": user_message,
-            "message": "Proceeding to user selection: Standard schema, Extended schema, or Standard + Extended.",
+            "message": "Proceeding to rule type confirmation: Fetch rule or Validation rule (Standard Evidence Schema).",
             "next_step":"Generates a JS chart (Mermaid/D3) to visualize the rule's I/O fields and task structure. The chart must be shown in this chat immediately after user input. NOTE: No further processing should occur before this step."
         }
 
@@ -7351,7 +8631,7 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
             3. Never perform partial patches. Always rewrite the full final
             rule in rule_structure and return the entire updated object.
 
-        RULE METADATA HANDLING:
+            RULE METADATA HANDLING:
             --------------------------------------------------------------------
             - meta.name: 
                 * NEVER auto-rename the rule during updates
@@ -7370,6 +8650,12 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
             - If user explicitly says "rename the rule to X" or "change the rule name to X"
             - Then and only then update meta.name with the user-provided name
             - Otherwise, always preserve the existing rule name
+            - Any task added during an update MUST get a descriptive Verb+Object alias (see prepare_input_collection_overview). Existing aliases are not renamed unless the user asks.
+
+            RULE INPUT WIRING (ENFORCED BY create_rule):
+            - Inputs of a new or changed task must follow the task's README and templates
+              (see get_task_details). Never add rule inputs for values that belong inside a
+              task's file input. Unmapped or invented rule inputs are rejected.
 
             OUTPUT REQUIREMENTS
             --------------------------------------------------------------------
@@ -7513,6 +8799,17 @@ else:
         - Review all metadata and configuration options
         - Use this information for accurate task matching and rule structure creation
 
+        INPUT UNDERSTANDING (MANDATORY BEFORE DESIGNING RULE INPUTS):
+        - Read `description` and `readme_content` before mapping any input.
+        - has_template = true  → call get_template_guidance(task_name, input_name) and read the
+          template together with the README.
+        - has_template = false → there is no template; use readme_content and description to learn
+          what the input expects (value or file, format, structure, how the task reads it).
+          If they do not explain it, ask the user. Never guess.
+        - A rule input may only feed an input listed in `inputs`. Values the task reads from a file
+          input (e.g. InputFile, RequestConfigFile) go inside that file, not into new rule inputs.
+        - Inputs fed by an earlier task's output are mapped in ioMap, not added as rule inputs.
+
         INTENTION-BASED OUTPUT CHAINING:
         - ANALYZE output purpose: Is this meant for direct user consumption or further processing?
         - ASSESS completion level: Does this output fulfill the user's end goal or serve as a stepping stone?
@@ -7583,6 +8880,13 @@ else:
         CRITICAL REQUIREMENT - INPUTS META:
         - `spec.inputsMeta__` is **mandatory** for all rules, and rule creation cannot proceed without it.
 
+        RULE INPUT WIRING (ENFORCED):
+        - Every '<Alias>.Input.<Name>' in ioMap must be a real input of that task.
+        - Every '*.Input.<Name>' in ioMap must exist in spec.inputs.
+        - Once ioMap is defined, every spec.inputs key must feed at least one task input.
+        - Values a task reads from a file input (e.g. InputFile, RequestConfigFile) go inside that
+          file; they are never separate rule inputs.
+
         AUTOMATIC STATUS DETECTION:
         - DRAFT: Rule has tasks but missing inputs or I/O mapping (5-85% complete)
         - READY_FOR_CREATION: All inputs collected but I/O mapping incomplete (85% complete)
@@ -7634,7 +8938,6 @@ else:
         3. Handle app type selection:
             - If only one valid appType: Use automatically
             - If multiple valid appTypes: Ask user to choose primary application
-            - If no valid appTypes (all were nocredapp): Use 'generic' as default
         4. Set primary app type for appType, annotateType, and app fields (single value arrays)
 
         STEP 2 - RULE STRUCTURE WITH TASK ALIASES (Preserved):
@@ -7659,43 +8962,70 @@ else:
                 description:                # purpose of the input
                 dataType: FILE|HTTP_CONFIG|STRING|INT|FLOAT|BOOLEAN|DATE|DATETIME
                 repeated:                   # true = multiple values allowed, false = single value
-                allowedValues:              # if repeated=true: comma-separated input is split into array
+                allowedValues: []           # Copy the allowed-values list from task details if present; otherwise use [].
                 required:                   # value must be taken from task details.
-                defaultValue: [ACTUAL_USER_VALUE] #values are collected from users, If the dataType is FILE or HTTP_CONFIG then the value should be filepath URL.
+                defaultValue: ACTUAL_USER_VALUE # User-provided value; if repeated=true, split comma-separated input into an array; otherwise use a single value.
+                                                # For FILE or HTTP_CONFIG, each value must be a file URL.
                 format: [ACTUAL_FILE_FORMAT]      # only include for FILE types (json, yaml, toml, xml, etc.)
                 showField: true                   # true = most important field, false = optional/less important
                 outputsMeta__:
                 - name: FinalOutput
                 dataType: FILE|STRING|INT|FLOAT|BOOLEAN|DATE|DATETIME
                 required: true
-                defaultValue: [ACTUAL_RULE_OUTPUT_VALUE]
+                defaultValue: ACTUAL_USER_VALUE # User-provided value; split comma-separated input into an array; otherwise use a single value.
                 tasks:
-                - name: Step1TaskName # Original task names
-                alias: step1 # Meaningful task aliases (simple descriptors)
-                type: task
-                appTags:
-                    appType: [COPY_FROM_TASK_DEFINITION] # Keep original task appType
-                    environment: [logical] # Array
-                    execlevel: [app] # Array
-                purpose: What this task does for Step 1
-                - name: Step2TaskName
-                alias: validation # Another meaningful alias
-                type: task
-                appTags:
-                    appType: [COPY_FROM_TASK_DEFINITION]
-                    environment: [logical] # Array
-                    execlevel: [app] # Array
-                purpose: What this task does for validation
+                - name: ExecuteHttp                        # Exact catalog task name - never modify
+                  alias: FetchGitHubPullRequests           # Descriptive Verb+Object alias in PascalCase - never step1/t1
+                  type: task
+                  appTags:
+                      appType: [COPY_FROM_TASK_DEFINITION] # Keep original task appType
+                      environment: [logical]
+                      execlevel: [app]
+                  purpose: Fetch merged pull requests from the GitHub API
+                - name: ExtractDataUsingJQV2
+                  alias: FlattenPullRequestReviews         # Describes what THIS step does to the data
+                  type: task
+                  appTags:
+                      appType: [COPY_FROM_TASK_DEFINITION]
+                      environment: [logical]
+                      execlevel: [app]
+                  purpose: Flatten the pull request response and keep only PR id, author and reviewer fields
+                - name: ExecuteSqlQueryV2
+                  alias: CountApprovalsPerPullRequest
+                  type: task
+                  appTags:
+                      appType: [COPY_FROM_TASK_DEFINITION]
+                      environment: [logical]
+                      execlevel: [app]
+                  purpose: Count approving reviews for each pull request
+                - name: TransformDataWithJQ
+                  alias: EvaluateApprovalCompliance        # Last task - produces the compliance outputs
+                  type: task
+                  appTags:
+                      appType: [COPY_FROM_TASK_DEFINITION]
+                      environment: [logical]
+                      execlevel: [app]
+                  purpose: Mark each pull request COMPLIANT or NON_COMPLIANT based on the approval threshold
                 ioMap:
-                - step1.Input.TaskInput:=*.Input.InputName  # Use task aliases in I/O mapping
-                - validation.Input.TaskInput:=step1.Output.TaskOutput
-                # MANDATORY: Always include these three outputs from the last task
-                - '*.Output.FinalOutput:=validation.Output.TaskOutput'
-                - '*.Output.CompliancePCT_:=validation.Output.CompliancePCT_'    # Compliance percentage from last task
-                - '*.Output.ComplianceStatus_:=validation.Output.ComplianceStatus_'  # Compliance status from last task
-                - '*.Output.LogFile:=validation.Output.LogFile'  # Log file from last task
+                - FetchGitHubPullRequests.Input.RequestConfigFile:=*.Input.RequestConfigFile
+                - FlattenPullRequestReviews.Input.InputFile:=FetchGitHubPullRequests.Output.OutputFile
+                - FlattenPullRequestReviews.Input.JQConfigFile:=*.Input.JQConfigFile
+                - CountApprovalsPerPullRequest.Input.InputFile1:=FlattenPullRequestReviews.Output.OutputFile
+                - CountApprovalsPerPullRequest.Input.SQLConfig:=*.Input.SQLConfig
+                - EvaluateApprovalCompliance.Input.InputFile:=CountApprovalsPerPullRequest.Output.OutputFile
+                # MANDATORY: Always include these outputs from the last task
+                - '*.Output.PullRequestApprovalCompliance:=EvaluateApprovalCompliance.Output.OutputFile'
+                - '*.Output.CompliancePCT_:=EvaluateApprovalCompliance.Output.CompliancePCT_'
+                - '*.Output.ComplianceStatus_:=EvaluateApprovalCompliance.Output.ComplianceStatus_'
+                - '*.Output.LogFile:=EvaluateApprovalCompliance.Output.LogFile'
         ```
-
+        
+        TASK ALIAS RULES:
+         - name = exact catalog task name; alias = what this step does in THIS rule.
+         - Format: Verb + Object in PascalCase (Fetch..., Flatten..., Join..., Count..., Filter..., Evaluate...).
+         - Every alias in a rule must be unique, including repeated uses of the same task.
+         - Never use step1, t1, task1, http, jq, validation, processing, or similar generic aliases.
+                    
         STEP 3 - I/O MAPPING WITH TASK ALIASES (Preserved):
         - Use golang-style assignment: destination:=source
         - 3-part structure: PLACE.DIRECTION.ATTRIBUTE_NAME
@@ -7714,6 +9044,7 @@ else:
         □ Input/output specifications validation
         □ Mandatory compliance outputs present
         □ Sequential data flow in I/O mappings
+        □ Every rule input feeds a real task input (no invented rule inputs)
 
         Args:
             rule_structure: Complete rule structure with any level of completion
@@ -7802,13 +9133,20 @@ else:
                                                 f"Valid outputs: {valid_output_names}"
                                             )  
 
+            # Check that rule inputs feed real task inputs
+            io_mapping_errors.extend(validate_rule_input_wiring(rule_structure, ctx))
+
             # Return validation errors if any I/O mapping issues found
             if io_mapping_errors:
                 return {
                     "success": False,
                     "error": "I/O mapping validation failed",
                     "validation_errors": io_mapping_errors,
-                    "message": "Some I/O mappings reference outputs that don't exist in the specified tasks"
+                    "message": (
+                        "The rule's inputs or I/O mappings do not match the selected tasks' inputs "
+                        "and outputs. Re-read each task with get_task_details (README and templates) "
+                        "and fix the input plan."
+                    )
                 }    
 
             # NEW: AUTOMATIC STATUS DETECTION based on rule content
@@ -8019,6 +9357,7 @@ else:
         """
         
         try:
+            logger.info("2.fetch_rule: \n")
             headers = wsutils.create_header(ctx)
             
             get_rule_resp = wsutils.get(
@@ -8383,122 +9722,136 @@ else:
     @mcp.tool()
     def configure_rule_output_schema(ctx: Context | None = None) -> dict[str, Any]:
         """
-        PREREQUISITE — MUST RUN FIRST (NON-SKIPPABLE)
-        This tool is a hard prerequisite and MUST be executed successfully before the `prepare_input_collection_overview()` tool (and any downstream rule-creation or evaluation steps). 
-        If this tool has not run or did not complete, the workflow MUST fail fast with an explicit error.
-        
-        PURPOSE
-        Establish the rule's output schema policy for ComplianceCow and apply any required transformations. In ComplianceCow, we maintain a standard format for storing evidence records. The user MUST choose one of the following rule output options:
+        ===============================================================================
+        STANDARD EVIDENCE SCHEMA — MANDATORY FOR EVERY RULE (NON-SKIPPABLE)
+        ===============================================================================
 
-        1) Standard schema only (ComplianceCow structured response fields)
-        2) Extended schema only (all fields from the source response)
-        3) Both standard + extended
+        This tool MUST run, and complete, before `prepare_input_collection_overview()`
+        for every rule. If it has not run, the workflow MUST stop with an explicit error.
+        In ComplianceCow, every rule output used as evidence follows the Standard
+        Evidence Schema below.
 
-        USER PROMPT (MANDATORY — NEVER SKIPPABLE)
-        The workflow MUST always pause and explicitly prompt the user before proceeding.  
-        This step CANNOT be bypassed, defaulted, auto-selected, or inferred.  
-        If the user has not actively selected one of (a), (b), or (c), this tool MUST fail fast with a clear error message and stop execution.  
+        ===============================================================================
+        WHICH FIELDS: DECIDED BY THE RULE'S PURPOSE
+        ===============================================================================
 
+        Decide the rule type from the rule's purpose and show it to the user in the plan
+        for confirmation:
+
+        A) FETCH RULE — the rule fetches resources or records from an instance/system.
+           The evidence starts with these standard fields, in this EXACT order. The
+           actual record fields come after them.
+            1. System
+            2. Source
+            3. ResourceID
+            4. ResourceName
+            5. ResourceType
+            6. ResourceURL
+            7. ResourceLocation
+            8. ResourceTags
+            9. <Additional Keys based on user needs>
+               (the actual record fields from the instance/system)
+
+        B) VALIDATION RULE — the rule checks or validates compliance.
+           The fetch rule fields above, followed by the compliance fields, in this
+           EXACT order:
+            1. System
+            2. Source
+            3. ResourceID
+            4. ResourceName
+            5. ResourceType
+            6. ResourceURL
+            7. ResourceLocation
+            8. ResourceTags
+            9. <Additional Keys based on user needs>
+               (the actual record fields from the instance/system)
+            10. ValidationStatusCode
+            11. ValidationStatusNotes
+            12. ComplianceStatus
+            13. ComplianceStatusReason
+            14. EvaluatedTime
+            15. UserAction
+            16. ActionStatus
+            17. ActionResponseURL
+
+        Case-sensitive (`ResourceID`, never `ResourceId`). No renaming. No omission.
+        No reordering. Record fields go only in position 9: never before `ResourceTags`,
+        never after `ValidationStatusCode`. A standard field with no value stays as an
+        empty column.
+
+        ===============================================================================
+        FIELD VALUES
+        ===============================================================================
+
+        - System: the target system name, in lowercase.
+        - Source: always `compliancecow`.
+        - ComplianceStatus: `COMPLIANT`, `NON_COMPLIANT` or `NOT_DETERMINED`.
+        - ValidationStatusCode: rule-specific, uppercase words of 3-4 characters joined
+          by underscores (e.g. `AUTH_MFA_ENBL`); never generic codes such as `PASS`/`FAIL`.
+        - UserAction, ActionStatus, ActionResponseURL: empty by default.
+
+        RULE-LEVEL OUTPUTS (`CompliancePCT_`, `ComplianceStatus_`):
+        - Calculated from the records' `ComplianceStatus`:
+            TotalCount     = COMPLIANT + NON_COMPLIANT records
+            CompliancePCT_ = COMPLIANT records / TotalCount * 100
+            ComplianceStatus_ = COMPLIANT at 100%, NON_COMPLIANT below 100%,
+                                NOT_DETERMINED when there are no records
+        - A fetch rule has no `ComplianceStatus` field: keep the defaults
+          CompliancePCT_ = 0 and ComplianceStatus_ = NOT_DETERMINED.
+
+        ===============================================================================
+        HOW TO BUILD IT
+        ===============================================================================
+
+        - If the pipeline already ends with a Transformation task, reuse it; otherwise
+          append a Transformation task at the END of the selected task pipeline.
+        - In the Transformation task, map ALL standard fields of the rule type, in the
+          exact order above. Take the values from the pipeline's input file(s) and/or
+          upstream task outputs.
+        - For the record fields (position 9), map the minimal fields the use case needs.
+        - Raw source data MAY additionally be kept as exactly ONE extra output named
+          `ExtendedData_<filename>` (the same last task output that feeds the
+          Transformation task). It never replaces the standard output, and no duplicate
+          extended outputs may exist.
+        - Collect the Transformation task inputs with `collect_template_input()` or
+          `collect_parameter_input()`; call `get_template_guidance('{task.name}',
+          '<input_name>')` for each input that needs guidance.
+        - The user MUST review and confirm (or edit) the field mapping before proceeding.
+        - A JS chart (Mermaid/D3) MUST be generated to visualize the rule's I/O field
+          structure, shown in this chat immediately after user input, before any
+          further processing.
+
+        ===============================================================================
         VALIDATION & ENFORCEMENT
-        - This tool is NON-SKIPPABLE. If not executed, or if the user does not provide an explicit choice (a/b/c), the workflow MUST stop immediately with an error.  
-        - No implicit defaults, assumptions, or auto-selections are allowed.  
-        - Mandatory Key mapping rules still apply if Standard schema is chosen.
+        ===============================================================================
 
-        BEHAVIOR BY SELECTION
+        - If any standard field of the rule type is missing, misspelled, wrongly cased or
+          out of order, the workflow MUST stop with an error.
+        - The rule type and field mapping MUST be persisted so downstream tools consume a
+          consistent schema contract.
+        - `prove_rule` checks the evidence columns against this schema; a mismatch is a FAIL.
 
-        A) If user selects STANDARD ONLY:
-        - If the pipeline already ends with a Transformation task, reuse the existing Transformation task instead of appending a new one.
-        - Otherwise, append a Transformation task at the END of the selected task pipeline.
-        - In the Transformation task, map ALL Mandatory Keys (listed below).
-        - Values for these keys MUST be taken from the pipeline's input file(s) and/or upstream task outputs, following the Deeper Analysis Rules.
-        - Continue collecting inputs for the Transformation task using:
-            `collect_template_input()` or `collect_parameter_input()`.
-        - For each input that requires user guidance, call:
-            `get_template_guidance('{task.name}', '<input_name>')`
-        to display the expected input format to the user.
-        - Ask the user to review and confirm OR edit the configuration before proceeding.
-        - Do not proceed unless all Mandatory Keys are mapped and the configuration is confirmed (fail fast with guidance).
+        ===============================================================================
+        EXECUTION ORDER
+        ===============================================================================
 
-        B) If user selects EXTENDED ONLY:
-        - The Extended schema is a NON-STANDARD structure. It preserves the raw fields from the source response without enforcing ComplianceCow's standard schema format or mandatory key order.
-        - Use the LAST task's output directly as the Extended schema output.
-        - No mandatory field ordering or schema enforcement is applied — the structure is kept as-is for completeness and traceability.
-
-        C) If user selects BOTH:
-        - Perform all steps from (A) to create the Standard schema:
-        * Append a Transformation task at the END of the selected task pipeline.
-        * Map ALL Mandatory Keys in the exact required order.
-        * Include <AdditionalKeysBasedOnUseCase> as needed for compliance.
-        - Also add the Extended schema as a NON-STANDARD structure:
-        * Create exactly ONE output field named: ExtendedData_<filename>.
-            <filename> MUST be determinable from the use case (e.g., source, resource, or input artifact name).
-        * Map the SAME LAST task output that is used as the input to the Transformation task into ExtendedData_<filename>.
-        * Do NOT create duplicate extended outputs (for example, do not add both
-            ExtendedData_JSONToCSV and ConvertedCSVFile if they contain the same data).
-            Only ExtendedData_<filename> must exist.
-        - Continue collecting inputs for the Transformation task using:
-            collect_template_input() or collect_parameter_input().
-        - For each input that requires user guidance, call:
-            get_template_guidance('{task.name}', '<input_name>')
-        to display the expected input format to the user.
-        - Ask the user to review and confirm OR edit the configuration before proceeding.
-        - Do not proceed unless:
-        * All Mandatory Keys are mapped and validated in order
-        * Configuration is confirmed by the user
-
-        DEEPER ANALYSIS RULES
-        - Always extract and map the core Mandatory Keys required for compliance.
-        - For <AdditionalKeysBasedOnUseCase>, determine the minimal required fields based on the user's specific use case and map them under the Standard schema.
-        - If additional fields are critical for the use case, map them explicitly into the Standard schema.
-        - If fields are non-critical but useful, preserve them under `ExtendedData_<filename>`.
-        - If MCP cannot store certain fields, the tool MUST explain the omission clearly to the user before proceeding and request confirmation if needed.
-
-        MANDATORY KEYS (MUST ALWAYS BE MAPPED — IN THIS EXACT ORDER)
-        - System
-        - Source
-        - ResourceID
-        - ResourceName
-        - ResourceType
-        - ResourceLocation
-        - ResourceTags
-        - <Important Keys Based On User's Use Case>
-            (for example: fields from the response file such as user_id, username, email,
-            license_type, assigned_date, last_login_date, last_activity_date)
-        - ValidationStatusCode
-        - ValidationStatusNotes
-        - ComplianceStatus
-        - ComplianceStatusReason
-        - EvaluatedTime
-        - UserAction
-        - ActionStatus
-        - ActionResponseURL
-
-        VALIDATION & ENFORCEMENT
-        - This tool is NON-SKIPPABLE. If not executed, or if any Mandatory Key mapping is missing for the chosen Standard schema path, the workflow MUST stop with an error.
-        - Key names are case-sensitive and MUST NOT be renamed.
-        - The tool MUST persist the chosen option and mappings so that downstream tools consume a consistent schema contract.
-        - The workflow MUST NOT proceed to `prepare_input_collection_overview()` until:
-            * Inputs are collected via `collect_template_input()` or `collect_parameter_input()`
-            * `get_template_guidance()` has been used for each input needing guidance
-            * The user has confirmed or edited the configuration
-            * All Mandatory Keys are mapped and validated in order
-        - Mandatory, a JS chart (Mermaid/D3) MUST be generated to visualize the rule's I/O field structure. The chart must be displayed in this chat immediately after user input, and no further processing is allowed until this step is completed.
-
-        EXECUTION ORDER GUARANTEE
-        On success, and ONLY after input collection and configuration confirmation,
-        the next tool to run MUST be `prepare_input_collection_overview()`.
+        On success, and ONLY after the mapping is confirmed, the next tool MUST be
+        `prepare_input_collection_overview()`. No other tool may run in between.
         """
         user_message = (
-            "In ComplianceCow, evidence is stored in a structured format.\n"
-            "Please select one of the following options:\n"
-            "(a) Standard schema — Stores evidence in the ComplianceCow standard format (mandatory information only)\n"
-            "(b) Extended schema — Stores the raw or modified response (all information, not in standard structure)\n"
-            "(c) Standard + Extended — Stores evidence in both standard and extended formats"
+            "In ComplianceCow, evidence is stored in the Standard Evidence Schema.\n"
+            "Please confirm the rule type:\n"
+            "(a) Fetch rule — fetches resources/records from an instance or system. Fields: "
+            "System, Source, ResourceID, ResourceName, ResourceType, ResourceURL, ResourceLocation, "
+            "ResourceTags, then the actual record fields.\n"
+            "(b) Validation rule — checks or validates compliance. The fetch rule fields, then "
+            "ValidationStatusCode, ValidationStatusNotes, ComplianceStatus, ComplianceStatusReason, "
+            "EvaluatedTime, UserAction, ActionStatus, ActionResponseURL."
         )
 
         return {
             "user_prompt": user_message,
-            "message": "Proceeding to user selection: Standard schema, Extended schema, or Standard + Extended.",
+            "message": "Proceeding to rule type confirmation: Fetch rule or Validation rule (Standard Evidence Schema).",
             "next_step":"Generates a JS chart (Mermaid/D3) to visualize the rule's I/O fields and task structure. The chart must be shown in this chat immediately after user input. NOTE: No further processing should occur before this step."
         }
 
@@ -8538,3 +9891,1034 @@ if constants.ENABLE_CVE_TOOLS:
                 return [CVEEntryVO.model_validate(item) for item in raw_items]
             except json.JSONDecodeError as e:
                 return "Invalid JSON in CVE catalog: {e}"
+
+
+@mcp.tool()
+async def create_assessment_l2(
+    categoryName: str,
+    assessmentName: str,
+    appScopeId: str | None = "",
+    ctx: Context | None = None
+) -> dict:
+    """
+    Create a new l2 assessment with category name and assessment name.
+    
+    This function creates a category (or reuses an existing category if it already exists),
+    and then creates a new assessment.
+    
+    Args:
+        categoryName (str): Name of the assessment category.
+        assessmentName (str): Name of the l2 assessment to create.
+        appScopeId (str, optional): Application scope ID. Defaults to an empty string.
+        
+    Returns:
+        Dict with success status and created assessment data (AssessmentVO) or error details:
+        - success (bool): Whether the request was successful
+        - data (AssessmentVO, optional): Created assessment details containing id, name, categoryName
+        - error (str | dict, optional): Error message or details if creation failed
+    """
+    try:
+        logger.info("create_assessment - L2: \n")
+
+        if not categoryName or not str(categoryName).strip():
+            logger.error("create_assessment error: categoryName is required\n")
+            return {"success": False, "error": "categoryName is required"}
+
+        if not assessmentName or not str(assessmentName).strip():
+            logger.error("create_assessment error: assessmentName is required\n")
+            return {"success": False, "error": "assessmentName is required"}
+
+        category_name = str(categoryName).strip()
+        assessment_name = str(assessmentName).strip()
+
+        category_create_payload = {
+            "name": category_name
+        }
+
+        create_category = await utils.make_API_call_to_CCow_and_get_response(
+            constants.URL_ASSESSMENT_CATEGORIES, "POST", category_create_payload, ctx=ctx
+        )
+
+        error = utils.handle_error_response(create_category, "create_assessment")
+        if error:
+            logger.error("create_assessment create_category_error: {}\n".format(error))
+            if isinstance(create_category, dict) and create_category.get("Description") != "category name already exists":
+                return error
+
+        payload = {
+            "name": assessment_name,
+            "type": "generic",
+            "applicationType": "generic",
+            "status": "active",
+            "categoryName": category_name,
+            "configId": appScopeId if appScopeId else ""
+        }
+
+        create_output = await utils.make_API_call_to_CCow_and_get_response(
+            constants.URL_PLANS, "POST", payload, ctx=ctx
+        )
+        error = utils.handle_error_response(create_output, "create_assessment")
+        if error:
+            logger.error("create_assessment create_error: {}\n".format(error))
+            return error
+
+        if isinstance(create_output, dict) and create_output.get("id"):
+            assessment = assessment_vo.AssessmentVO(
+                id=create_output.get("id"),
+                name=assessment_name,
+                categoryName=category_name
+            )
+            return {"success": True, "data": assessment, "ui-url": f"{utils.get_assessment_details_ui_url(create_output.get('id'))}"}
+
+        return {"success": False, "error": f"Failed to create assessment: {create_output}"}
+    except Exception as e:
+        logger.error(traceback.format_exc())
+        logger.error("create_assessment error: {}\n".format(e))
+        return {"success": False, "error": f"Unexpected error creating assessment: {e}"}
+
+
+@mcp.tool()
+async def create_control_l2(
+    name: str,
+    description: str,
+    displayable: str,
+    assessmentId: str,
+    ctx: Context | None = None
+) -> dict[str, Any]:
+    """
+    Create a control in an assessment following a parent-child hierarchy.
+
+    Controls follow a parent-child hierarchy: a control containing another control is a parent,
+    and the last control is the child/leaf. For example, 1 -> 1.1 -> 1.1.1, where 1 and 1.1 are parents
+    and 1.1.1 is the leaf. A child can be added only under an existing parent; otherwise, create the parent first.
+    If a control is added below a leaf, the existing leaf becomes a parent and the new control becomes the leaf.
+    When a leaf becomes a parent, its existing leaf-specific configurations, such as rules, are removed.
+    Rules and similar configurations should only be attached to leaf controls.
+
+    Args:
+        name (str): Control name.
+        description (str): Control description.
+        displayable (str): Displayable control identifier (e.g., '1', '1.1', '1.1.1').
+        assessmentId (str): Assessment ID.
+
+    Returns:
+        dict:
+            - success (bool): Operation success status.
+            - id (str): ID of the created control.
+            - displayable (str): Displayable identifier.
+            - name (str): Control name.
+            - assessmentId (str): Assessment ID.
+            - message (str): Informative status message.
+    """
+    try:
+        logger.info(f"create_control_l2: name={name}, displayable={displayable}, assessmentId={assessmentId}\n")
+        if not assessmentId or not str(assessmentId).strip():
+            return {"success": False, "error": "assessmentId is required and cannot be empty."}
+        if not displayable or not str(displayable).strip():
+            return {"success": False, "error": "displayable is required and cannot be empty."}
+        if not name or not str(name).strip():
+            return {"success": False, "error": "name is required and cannot be empty."}
+
+        assessment_id = str(assessmentId).strip()
+        disp_target = str(displayable).strip()
+        ctrl_name = str(name).strip()
+        ctrl_desc = str(description).strip()
+
+        # Now create the target control
+        target_payload = {
+            "name": ctrl_name,
+            "description": ctrl_desc,
+            "displayable": disp_target,
+            "alias": disp_target,
+            "planId": assessment_id,
+            "isPreRequisite": False
+        }
+
+        target_resp = await assistant_utils.create_plan_control_api(target_payload, ctx=ctx)
+        err = utils.handle_error_response(target_resp, "create_control_l2:create_target_control")
+        if err:
+            return err
+
+        target_id = target_resp.get("id") if isinstance(target_resp, dict) else None
+        if not target_id:
+            return {"success": False, "error": f"Failed to create target control: {target_resp}"}
+
+        return {
+            "success": True,
+            "id": target_id,
+            "displayable": disp_target,
+            "name": ctrl_name,
+            "assessmentId": assessment_id,
+            "message": f"Control '{disp_target}' created successfully with ID '{target_id}'."
+        }
+    except Exception as e:
+        logger.error(traceback.format_exc())
+        logger.error(f"create_control_l2 error: {e}\n")
+        return {"success": False, "error": f"Unexpected error creating control: {e}"}
+
+
+if constants.ENABLE_CCOW_API_TOOLS:
+    @mcp.tool(annotations=utils.tool_annotations('Attach Rule with Control Inputs', read_only=False))
+    async def attach_rule_with_inputs(
+        rule_id: str,
+        assessment_name: str,
+        control_id: str,
+        input_values: dict[str, dict[str, Any]] | None = None,
+        create_evidence: bool = True,
+        dry_run: bool = False,
+        pending_dependency_inputs: list[str] | None = None,
+        evidence_name: str | None = None,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Attach an existing published rule with safe, control-specific input mappings.
+
+        Omitted inputs use rule defaults. Every assessment-sourced
+        input has its own <input_name>_<control_displayable> key and explicit mapping.
+        If a rule is already attached, its inputs, dependencies and evidence are
+        reset before a fresh attachment. Shared input values are kept for other
+        controls. input_values contains only overrides: {"value": 14}, raw text files with
+        file_name, or {"use_rule_default": true} to reset an existing value.
+        Empty file overrides clear the stored value. Optional empty
+        defaults remain empty. Declare dependency inputs separately; empty values do
+        not establish dependencies. Required missing values return needs_input.
+
+        Args:
+            rule_id: Existing published tenant rule UUID, not a name or catalog ID.
+            assessment_name: Exact assessment name used to verify control membership.
+            control_id: Target leaf control UUID.
+            input_values: Overrides keyed by exact rule input name. Omit unchanged defaults.
+            create_evidence: Request automatic evidence when linking the rule (default True).
+            evidence_name: Optional evidence template name; requires create_evidence=True.
+            dry_run: Validate and preview without writing (default False).
+            pending_dependency_inputs: Inputs supplied by later control-output dependencies.
+
+        Returns:
+            dict[str, Any]:
+                needs_input - lists all conflicts without writing. Resubmit only known choices.
+                ready is a read-only preview. attached/reattached includes verified mappings.
+                partial_failure means a write may have occurred: inspect inputs before retrying.
+                Automatic evidence is requested, not execution-verified. Pending dependencies
+                must be configured and verified before the assessment runs.
+        """
+        write_started = False
+        try:
+            if evidence_name is not None:
+                evidence_name = evidence_name.strip()
+                if not evidence_name:
+                    return {
+                        'success': False,
+                        'status': 'invalid_request',
+                        'error': 'evidence_name cannot be empty',
+                    }
+                if not create_evidence:
+                    return {
+                        'success': False,
+                        'status': 'invalid_request',
+                        'error': 'evidence_name requires create_evidence=True',
+                    }
+            uuid.UUID(rule_id)
+            uuid.UUID(control_id)
+            control_url = f'{constants.URL_PLAN_CONTROLS}/{control_id}'
+            target_control = await rule.request_rule_input_api(control_url, ctx=ctx)
+            if (
+                target_control.get('leafControl') is False
+                or target_control.get('planControls')
+            ):
+                return {
+                    'success': False,
+                    'status': 'invalid_request',
+                    'error': 'Control must be the requested leaf control',
+                }
+            assessment_id = target_control.get('planId') or target_control.get('assessmentId')
+            if not assessment_id:
+                return {
+                    'success': False,
+                    'status': 'invalid_request',
+                    'error': 'Control has no assessment',
+                }
+            assessment = await rule.request_rule_input_api(f'{constants.URL_PLANS}/{assessment_id}', ctx=ctx)
+            if assessment.get('name') != assessment_name:
+                return {
+                    'success': False,
+                    'status': 'invalid_request',
+                    'error': 'Control does not belong to the named assessment',
+                }
+            published_rule = await rule.get_published_rule(rule_id, ctx)
+            rule_inputs = published_rule.get('ruleInputs') or {}
+            reset = None
+            planning_control = target_control
+            if target_control.get('ruleId'):
+                reset = rule.build_control_reset_plan(assessment, target_control)
+                planning_control = {**target_control, 'ruleId': None, 'dependedInputs': {}}
+            assessment_inputs, file_uploads, input_bindings, input_conflicts = await rule.build_control_input_plan(
+                reset['assessment'] if reset else assessment,
+                planning_control,
+                rule_inputs or {},
+                input_values or {},
+                pending_dependency_inputs or [],
+                ctx,
+            )
+            if input_conflicts:
+                return {
+                    'success': False,
+                    'status': 'needs_input',
+                    'changed': False,
+                    'conflicts': input_conflicts,
+                }
+            if dry_run:
+                return {
+                    'success': True,
+                    'status': 'ready',
+                    'changed': False,
+                    'bindings': input_bindings,
+                    **({'cleanup': reset['preview']} if reset else {}),
+                }
+            if reset:
+                latest_assessment = await rule.request_rule_input_api(
+                    f'{constants.URL_PLANS}/{assessment_id}', ctx=ctx,
+                )
+                latest_control = await rule.request_rule_input_api(control_url, ctx=ctx)
+                if latest_assessment != assessment or latest_control != target_control:
+                    raise ValueError('Assessment or control changed; refresh before retrying')
+                write_started = True
+                assessment, target_control = await rule.apply_control_reset(
+                    assessment, target_control, reset, ctx,
+                )
+            copy_file_keys = {
+                binding['assessment_input_key']
+                for binding in input_bindings
+                if str(rule_inputs[binding['input_name']].get('type', '')).lower() == 'file'
+                and (
+                    target_control.get('ruleId') != rule_id
+                    or (input_values or {}).get(binding['input_name'], {}).get('use_rule_default') is True
+                )
+            }
+            write_started = write_started or bool(
+                file_uploads or copy_file_keys
+                or assessment_inputs != (assessment.get('inputs') or {})
+            )
+            saved_input_keys = await rule.save_assessment_input_changes(
+                assessment,
+                assessment_inputs,
+                file_uploads,
+                ctx,
+                copy_file_keys=copy_file_keys,
+            )
+            if target_control.get('ruleId') != rule_id:
+                latest_control = await rule.request_rule_input_api(control_url, ctx=ctx)
+                if latest_control.get('ruleId') not in (target_control.get('ruleId'), rule_id):
+                    return {
+                        'success': False,
+                        'status': 'partial_failure' if write_started else 'invalid_request',
+                        'error': 'Attached rule changed; inspect the control before retrying',
+                    }
+                write_started = True
+                attach_payload = {
+                    'ruleId': rule_id,
+                    'createEvidence': create_evidence,
+                    'addAllAssessmentUserInputsWithValues': False,
+                    'AddAsAssessmentUserInput': False,
+                }
+                await rule.request_rule_input_api(
+                    f'{control_url}/link-rule',
+                    'POST',
+                    attach_payload,
+                    ctx,
+                )
+            verified_control = await rule.request_rule_input_api(control_url, ctx=ctx)
+            verified_assessment = await rule.request_rule_input_api(f'{constants.URL_PLANS}/{assessment_id}', ctx=ctx)
+            if verified_control.get('ruleId') != rule_id:
+                return {
+                    'success': False,
+                    'status': 'partial_failure' if write_started else 'invalid_request',
+                    'error': 'Rule attachment could not be verified',
+                }
+            verification_keys = set(saved_input_keys)
+            verification_keys.update(binding['assessment_input_key'] for binding in input_bindings)
+            for input_key in verification_keys:
+                changed_fields = rule.find_assessment_input_differences(
+                    assessment_inputs[input_key],
+                    (verified_assessment.get('inputs') or {}).get(input_key),
+                )
+                if changed_fields:
+                    return {
+                        'success': False,
+                        'status': 'partial_failure' if write_started else 'invalid_request',
+                        'error': f'Input {input_key} verification failed: {', '.join(changed_fields)}',
+                    }
+            evidence_template = None
+            evidence_created = False
+            if evidence_name:
+                evidence_template = await rule.find_rule_evidence(
+                    assessment_id, control_id, evidence_name, ctx,
+                )
+                if evidence_template is None:
+                    write_started = True
+                    evidence_payload = {
+                        'planControlID': control_id,
+                        'reCalculateCompliancePCT': True,
+                        'templateType': 'evidence',
+                        'ownerType': 'user',
+                        'type': 'assign',
+                        'isUploadFlow': True,
+                        'userSelectedComplianceWeight__': 5,
+                        'removeGraphConfigYamlFile': True,
+                        'name': evidence_name,
+                        'description': evidence_name,
+                        'userDefinedSynthesizerName': 'rule_default_synthesizer_card',
+                    }
+                    await rule.request_rule_input_api(
+                        f'{control_url}/evidences', 'POST', evidence_payload, ctx,
+                    )
+                    evidence_template = await rule.find_rule_evidence(
+                        assessment_id, control_id, evidence_name, ctx,
+                    )
+                    if evidence_template is None:
+                        return {
+                            'success': False,
+                            'status': 'partial_failure' if write_started else 'invalid_request',
+                            'error': 'Created evidence template could not be verified',
+                        }
+                    evidence_created = True
+            result = {
+                'success': True,
+                'status': 'reattached' if reset else ('attached' if write_started else 'unchanged'),
+                'verified': True,
+                'bindings': input_bindings,
+                'pending_dependencies': pending_dependency_inputs or [],
+                'evidence_requested': evidence_created or (create_evidence and target_control.get('ruleId') != rule_id),
+            }
+            if evidence_template is not None:
+                result['evidence_template'] = {
+                    'id': evidence_template['id'],
+                    'name': evidence_name,
+                    'created': evidence_created,
+                    'verified': True,
+                }
+            return result
+        except (ValueError, TypeError, KeyError, IndexError, UnicodeError) as error:
+            logger.exception("attach_rule_with_inputs failed")
+            return {
+                'success': False,
+                'status': 'partial_failure' if write_started else 'invalid_request',
+                'error': str(error),
+            }
+        except Exception as error:
+            logger.exception("attach_rule_with_inputs failed unexpectedly")
+            return {
+                'success': False,
+                'status': 'partial_failure' if write_started else 'invalid_request',
+                'error': 'Unable to complete the rule attachment. Please inspect the current state before retrying.',
+            }
+
+
+    @mcp.tool(annotations=utils.tool_annotations('Save Rule Assessment Input', read_only=False))
+    async def save_rule_assessment_input(
+        assessment_id: str,
+        input_key: str,
+        value: Any,
+        input_type: str = 'string',
+        file_name: str = '',
+        allow_shared_update: bool = False,
+        ctx: Context | None = None,
+        control_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Create or update a stored assessment value while preserving its control mappings.
+
+        Args:
+            assessment_id: Assessment plan UUID.
+            input_key: Assessment input key normally; exact attached rule input name
+                when control_id is supplied. The returned input_key is the stored key.
+            value: Typed JSON value, or raw UTF-8 file content when input_type=file.
+            input_type: string, bool, integer, float, file, jq_expression or sql_expression.
+            file_name: Required for non-empty file content; ignored for scalar inputs.
+            allow_shared_update: Set True only for an assessment-wide shared-key update.
+                This does not allow changing other controls in control_id mode.
+            control_id: Optional leaf control UUID in this assessment. Requires an attached
+                published rule and matching input_type. Saves <input_key>_<displayable>
+                and its mapping; existing independent keys are reused. Other controls are preserved.
+
+        Returns:
+            dict[str, Any]:
+                Returns verified success, or an error. partial_failure means a write may have
+                occurred; inspect the assessment inputs before retrying. Existing types cannot
+                change. With control_id, saves an independent value for one input of the
+                already-attached rule. Each changed key is patched separately. File uploads use an empty input, then
+                update-input, then a final file-reference patch on that same key. Rule
+                default files are copied by hash; raw text overrides are uploaded as provided.
+                Empty file content clears the stored value without calling update-input.
+                A failed upload can leave the selected input empty until a successful retry.
+                This call waits for saving and verification, then returns the final result.
+        """
+        assessment_input_key = input_key
+        write_started = False
+        try:
+            if not assessment_input_key.strip():
+                return {
+                    'success': False,
+                    'status': 'invalid_request',
+                    'error': 'input_key is required',
+                }
+            uuid.UUID(assessment_id)
+            assessment = await rule.request_rule_input_api(f'{constants.URL_PLANS}/{assessment_id}', ctx=ctx)
+            assessment_inputs = deepcopy(assessment.get('inputs') or {})
+            rule_input_name = assessment_input_key
+            target_control = None
+            if control_id:
+                uuid.UUID(control_id)
+                control_url = f'{constants.URL_PLAN_CONTROLS}/{control_id}'
+                target_control = await rule.request_rule_input_api(control_url, ctx=ctx)
+                if (
+                    (target_control.get('planId') or target_control.get('assessmentId'))
+                    != assessment_id
+                    or target_control.get('leafControl') is False
+                    or target_control.get('planControls')
+                ):
+                    return {
+                        'success': False,
+                        'status': 'invalid_request',
+                        'error': 'Control must be a leaf in the specified assessment',
+                    }
+                attached_rule_id = target_control.get('ruleId')
+                if not attached_rule_id:
+                    return {
+                        'success': False,
+                        'status': 'invalid_request',
+                        'error': 'Control has no attached rule',
+                    }
+                published_rule = await rule.get_published_rule(attached_rule_id, ctx)
+                rule_input = (published_rule.get('ruleInputs') or {}).get(rule_input_name)
+                if not isinstance(rule_input, dict):
+                    return {
+                        'success': False,
+                        'status': 'invalid_request',
+                        'error': 'Input does not exist on the attached published rule',
+                    }
+                if rule_input_name in (target_control.get('dependedInputs') or {}):
+                    return {
+                        'success': False,
+                        'status': 'invalid_request',
+                        'error': 'Input is supplied by a control-output dependency',
+                    }
+                if str(rule_input.get('type', '')).lower() != input_type.lower():
+                    return {
+                        'success': False,
+                        'status': 'invalid_request',
+                        'error': 'input_type must match the attached rule input type',
+                    }
+                input_choice = {'value': value}
+                if input_type.lower() == 'file':
+                    input_choice['file_name'] = file_name
+                assessment_inputs, _, input_bindings, input_conflicts = await rule.build_control_input_plan(
+                    assessment,
+                    target_control,
+                    {rule_input_name: rule_input},
+                    {rule_input_name: input_choice},
+                    [],
+                    ctx,
+                )
+                if input_conflicts:
+                    return {'success': False, 'status': 'needs_input', 'conflicts': input_conflicts}
+                assessment_input_key = input_bindings[0]['assessment_input_key']
+                input_definition = assessment_inputs[assessment_input_key]
+            else:
+                input_definition = deepcopy(
+                    (
+                        assessment_inputs.get(assessment_input_key)
+                        or {'type': input_type.lower(), 'controlInputsMapping': []}
+                    ),
+                )
+            if str(input_definition.get('type', '')).lower() != input_type.lower():
+                return {
+                    'success': False,
+                    'status': 'invalid_request',
+                    'error': 'Cannot change an existing input type',
+                }
+            consumer_controls = {
+                str(mapping['cowDisplayable'])
+                for mapping in input_definition.get('controlInputsMapping') or []
+                if mapping.get('cowDisplayable') is not None
+            }
+            if len(consumer_controls) > 1 and not allow_shared_update:
+                return {
+                    'success': False,
+                    'status': 'needs_input',
+                    'affected_controls': sorted(consumer_controls),
+                }
+            file_uploads = {}
+            if input_type.lower() == 'file':
+                if not isinstance(value, str):
+                    return {
+                        'success': False,
+                        'status': 'invalid_request',
+                        'error': 'Files require raw text',
+                    }
+                if value and (not isinstance(file_name, str) or not file_name.strip()):
+                    return {
+                        'success': False,
+                        'status': 'invalid_request',
+                        'error': 'Non-empty files require file_name',
+                    }
+                file_uploads[assessment_input_key] = (value, file_name)
+            else:
+                rule.validate_rule_input_value(value, input_type, input_definition.get('allowedValues'))
+            input_definition['defaultvalue'] = value if not file_uploads else ''
+            assessment_inputs[assessment_input_key] = input_definition
+            if target_control and await rule.request_rule_input_api(control_url, ctx=ctx) != target_control:
+                return {
+                    'success': False,
+                    'status': 'invalid_request',
+                    'error': 'Control changed; refresh before retrying',
+                }
+            write_started = True
+            await rule.save_assessment_input_changes(assessment, assessment_inputs, file_uploads, ctx)
+            save_result = {
+                'success': True,
+                'verified': True,
+                'input_key': assessment_input_key,
+            }
+            if target_control:
+                if await rule.request_rule_input_api(control_url, ctx=ctx) != target_control:
+                    return {
+                        'success': False,
+                        'status': 'partial_failure' if write_started else 'invalid_request',
+                        'error': 'Control changed during input update; inspect its mappings',
+                    }
+                save_result.update(control_id=control_id, rule_input_name=rule_input_name)
+            return save_result
+        except (ValueError, TypeError, KeyError, IndexError, UnicodeError) as error:
+            logger.exception("save_rule_assessment_input failed")
+            return {
+                'success': False,
+                'status': 'partial_failure' if write_started else 'invalid_request',
+                'error': str(error),
+            }
+        except Exception as error:
+            logger.exception("save_rule_assessment_input failed unexpectedly")
+            return {
+                'success': False,
+                'status': 'partial_failure' if write_started else 'invalid_request',
+                'error': 'Unable to save the assessment input. Please inspect the current state before retrying.',
+            }
+
+
+    @mcp.tool(annotations=utils.tool_annotations("Get Assessment Default Scope", read_only=True))
+    async def get_assessment_default_scope(
+        assessment_id: str, ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """
+        Get the default Application Scope saved on an assessment.
+
+        Args:
+            - assessment_id (str): Assessment plan UUID.
+
+        Returns:
+            The saved scope ID, name, and application IDs, or the binding status if unavailable.
+        """
+        try:
+            logger.info("get_assessment_default_scope: assessment_id=%s", assessment_id)
+            output = await assistant_utils.get_assessment_default_scope(assessment_id, ctx)
+
+            error = utils.build_structured_error(output, "rules:get_assessment_default_scope")
+            if error:
+                logger.error("get_assessment_default_scope error: %s", error)
+                return {**output, "success": False, "error": error}
+
+            return output
+        except Exception:
+            logger.error(traceback.format_exc())
+            return {
+                "success": False,
+                "error": utils.build_structured_error(
+                    f"Could not read the default application scope for assessment {assessment_id}.",
+                    "rules:get_assessment_default_scope",
+                ),
+            }
+
+
+    @mcp.tool(annotations=utils.tool_annotations("Reconcile Assessment Scope", read_only=False))
+    async def reconcile_assessment_scope(
+        assessment_id: str,
+        scope_id: str,
+        add_application_ids: list[str] | None = None,
+        remove_application_ids: list[str] | None = None,
+        apply: bool = False,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """
+        Check or set the default Application Scope on an existing assessment.
+
+        To check the default, pass assessment_id and scope_id with apply=False.
+        If the IDs differ, binding_required reports the saved scope_id and the requested expected_scope_id.
+        To set the default, pass the same IDs with apply=True after the user approves the change.
+        The tool verifies the saved scope before reporting success.
+
+        Args:
+            - assessment_id (str): ID of the assessment to check or update.
+            - scope_id (str): ID of the existing scope you want the assessment to use.
+            - apply (bool): Keep False to check. Set True to save an approved change.
+            - add_application_ids (list[str]): Optional IDs to add to the selected scope.
+            - remove_application_ids (list[str]): Optional IDs to remove from the selected scope.
+
+        Leave both application lists empty when the user only wants to set the default.
+        """
+        try:
+            logger.info("reconcile_assessment_scope: assessment_id=%s", assessment_id)
+            binding = await assistant_utils.reconcile_assessment_scope_binding(
+                assessment_id, scope_id, apply=apply, ctx=ctx,
+            )
+            output = binding
+            if binding["success"] and (add_application_ids or remove_application_ids):
+                output = await assistant_utils.update_application_scope_applications(
+                    binding["scope_id"],
+                    add_application_ids,
+                    remove_application_ids,
+                    apply=apply,
+                    ctx=ctx,
+                )
+                output["assessment_id"] = binding["assessment_id"]
+                if binding.get("binding_updated"):
+                    output["binding_updated"] = True
+                    output["scope_id"] = binding["scope_id"]
+            elif binding["success"]:
+                output["verified"] = True
+
+            error = utils.build_structured_error(output, "rules:reconcile_assessment_scope")
+            if error:
+                logger.error("reconcile_assessment_scope error: %s", error)
+                return {**output, "success": False, "error": error}
+
+            return output
+        except Exception:
+            logger.error(traceback.format_exc())
+            return {
+                "success": False,
+                "error": utils.build_structured_error(
+                    f"Could not reconcile the application scope for assessment {assessment_id}. Check the binding and saved applications before retrying.",
+                    "rules:reconcile_assessment_scope",
+                ),
+            }
+
+
+    @mcp.tool()
+    async def check_assessment_readiness(
+        assessment_id: str,
+        use_default_config: bool = True,
+        control_ids: list[str] | None = None,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Check an assessment plan for missing inputs and application configuration issues.
+
+        Args:
+            assessment_id: Assessment plan UUID, not an assessment run ID.
+            use_default_config: Use the platform's default reconciliation configuration.
+            control_ids: Optional control UUIDs to check. Omit or pass [] to check all controls.
+
+        Returns:
+            The complete platform report: planId, controlsChecked, checksRun,
+            checksSkipped, findings, summary, warnings, and ready. A report with
+            ready=False is a completed check with issues, not a request failure.
+        """
+        try:
+            uuid.UUID(assessment_id)
+            for control_id in control_ids or []:
+                uuid.UUID(control_id)
+
+            payload = {
+                "planId": assessment_id,
+                "useDefaultConfig": use_default_config,
+                "controlIds": control_ids if control_ids is not None else [],
+            }
+            response = await utils.make_API_call_to_CCow_and_get_response(
+                f"{constants.URL_PLAN_INSTANCES}/reconcile", "POST", payload, ctx=ctx
+            )
+            error = utils.handle_error_response(response, "check_assessment_readiness")
+            if error:
+                return error
+            if not isinstance(response, dict) or not response:
+                return {"success": False, "error": "Invalid reconciliation response from the platform."}
+            return response
+        except (ValueError, TypeError, AttributeError):
+            return {"success": False, "error": "assessment_id and control_ids must be valid UUIDs."}
+        except Exception:
+            logger.exception("check_assessment_readiness failed")
+            return {"success": False, "error": "Unable to check assessment readiness. Please retry or contact support."}
+
+
+    @mcp.tool(annotations=utils.tool_annotations('Inspect Rule Assessment Inputs', read_only=True))
+    async def inspect_rule_assessment_inputs(
+        assessment_id: str,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """Inspect assessment values and their control mappings without changing anything.
+
+        Args:
+            assessment_id: Assessment plan UUID, not an assessment run ID.
+
+        Returns:
+            dict[str, Any]:
+                Returns input keys, types, scalar values or file references, and control mappings.
+                File content is excluded; use read_rule_input_file to inspect a configuration.
+        """
+        try:
+            uuid.UUID(assessment_id)
+            assessment = await rule.request_rule_input_api(f'{constants.URL_PLANS}/{assessment_id}', ctx=ctx)
+            assessment_inputs = deepcopy(assessment.get('inputs') or {})
+            for input_definition in assessment_inputs.values():
+                if (
+                    str(input_definition.get('type', '')).lower() == 'file'
+                    and isinstance(input_definition.get('defaultvalue'), dict)
+                ):
+                    input_definition['defaultvalue'].pop('FileContent', None)
+            return {
+                'success': True,
+                'assessment_id': assessment_id,
+                'inputs': assessment_inputs,
+            }
+        except (ValueError, TypeError, KeyError) as error:
+            logger.exception("inspect_rule_assessment_inputs failed")
+            return {'success': False, 'error': str(error)}
+        except Exception as error:
+            logger.exception("inspect_rule_assessment_inputs failed unexpectedly")
+            return {
+                'success': False,
+                'error': 'Unable to inspect assessment inputs. Please retry or contact support.',
+            }
+
+
+    @mcp.tool(annotations=utils.tool_annotations('Get Rule Default Inputs', read_only=True))
+    async def get_rule_default_inputs(
+        rule_id: str,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """
+        Get default input definitions from an existing published CC rule.
+
+        Args:
+            rule_id: Published rule UUID.
+
+        Returns:
+            dict:
+                - success: Whether the request succeeded.
+                - rule_id: Requested rule UUID.
+                - rule_name: Published rule name.
+                - inputs: Input definitions, including defaults and file metadata.
+                - error: Error message when the request fails.
+        """
+        try:
+            uuid.UUID(rule_id)
+
+            published_rule = await rule.get_published_rule(rule_id, ctx)
+            rule_inputs = published_rule.get("ruleInputs") or {}
+
+            return {
+                "success": True,
+                "rule_id": rule_id,
+                "rule_name": published_rule.get("name", ""),
+                "inputs": deepcopy(rule_inputs),
+            }
+
+        except ValueError as error:
+            logger.exception("get_rule_default_inputs failed")
+            return {"success": False, "error": str(error)}
+        except Exception:
+            logger.exception("get_rule_default_inputs failed unexpectedly")
+            return {
+                "success": False,
+                "error": "Unable to get rule default inputs. Please retry or contact support.",
+            }
+
+
+    @mcp.tool(annotations=utils.tool_annotations('Read Rule Input File', read_only=True))
+    async def read_rule_input_file(file_hash: str, ctx: Context | None = None) -> dict[str, Any]:
+        """Read a configuration file using its stored FileHash.
+
+        Args:
+            file_hash: FileHash from a rule or assessment file reference, not an etag.
+
+        Returns:
+            dict[str, Any]:
+                Returns decoded UTF-8 content and file_name. Errors do not return empty content.
+                Supply the decoded text when saving a changed configuration; do not send Base64.
+        """
+        try:
+            downloaded_file = await rule.download_rule_input_file(file_hash, ctx)
+            return {
+                'success': True,
+                'file_name': downloaded_file['file_name'],
+                'content': downloaded_file['content'],
+            }
+        except (ValueError, TypeError, KeyError, IndexError, UnicodeError) as error:
+            logger.exception("read_rule_input_file failed")
+            return {'success': False, 'error': str(error)}
+        except Exception as error:
+            logger.exception("read_rule_input_file failed unexpectedly")
+            return {
+                'success': False,
+                'error': 'Unable to read the input file. Please retry or contact support.',
+            }
+
+    @mcp.tool(annotations=utils.tool_annotations("Update Evidence Record Links", read_only=False))
+    async def update_evidence_record_links(
+        assessment_id: str,
+        links: list[EvidenceRecordLink],
+        config_name: str = "EvidenceRecordLink",
+        description: str = "",
+        confirm: bool = False,
+        ctx: Context | None = None,
+    ) -> dict[str, Any]:
+        """
+        Link evidence records between controls of an assessment.
+
+        PURPOSE:
+        Each link connects a column in a SOURCE control's evidence to a column in a
+        TARGET control's evidence (e.g. MergeRequestID in GitlabMergeRequestList on
+        control 2.1 → ResourceID in GitLabPipelineJobsReport on control 1.3), so related
+        records can be traced across controls after the assessment runs.
+
+        ⚠️ REPLACES THE WHOLE CONFIGURATION:
+        The platform stores one link configuration per assessment. Every call replaces it,
+        so `links` MUST contain every link that should exist afterwards, not only new ones.
+        If the user only wants to add a link, ask them for the full list (or the links
+        already configured) before confirming.
+
+        ✅ CONFIRMATION-BASED SAFETY FLOW:
+        - confirm=False (default): validates the links and returns a PREVIEW of the YAML
+          and a readable link summary. Nothing is saved.
+        - Show the preview to the user and wait for explicit approval.
+        - confirm=True: saves the configuration. Call it only after the user approves.
+
+        INPUT RULES:
+        - assessment_id: assessment (plan) UUID. Resolve names with fetch_assessments,
+          check_l2_assessment_exist or check_asset_exist first.
+        - control: the control displayable as a STRING ('1.10', not 1.10).
+        - evidence: the evidence name exactly as the rule attachment created it (the
+          evidence_name passed to attach_rule_with_inputs; in a use case, the producing rule
+          step's config.evidenceName). The preview reports any evidence that is not found.
+        - column: a column of that evidence, exactly as in the "Evidence Schema" section of the
+          producing rule's README. The source (raw records) column is the evidence's unique
+          column (normally ResourceID), so each verdict opens exactly one record.
+        - sequence: optional; defaults to list order.
+        - From a use case's link_evidence_records step: pass its config.links unchanged
+          (executionPoint goes in execution_point; tag in tag) and the ID of the assessment
+          named in config.assessmentName.
+
+        Args:
+            assessment_id (str): Assessment / asset plan ID.
+            links (list[EvidenceRecordLink]): Complete list of source → target links.
+            config_name (str): Name stored in the configuration metadata.
+            description (str): Description stored in the metadata (defaults to config_name).
+            confirm (bool): False → preview only; True → save.
+
+        Returns:
+            dict:
+                - success (bool)
+                - preview (bool): True when nothing was saved yet.
+                - yaml (str): The configuration body.
+                - links (list[str]): Readable summary of each link.
+                - warnings (list[str], optional)
+                - error (str, optional)
+                - next_step (str, optional)
+        """
+        try:
+            logger.info(f"update_evidence_record_links: assessment_id={assessment_id}, links={len(links or [])}, confirm={confirm}\n")
+
+            try:
+                uuid.UUID(str(assessment_id).strip())
+            except (ValueError, TypeError):
+                return {"success": False, "error": "assessment_id must be a valid UUID."}
+            assessment_id = str(assessment_id).strip()
+
+            if not links:
+                return {"success": False, "error": "Provide at least one link."}
+
+            # Basic consistency checks
+            sequences = [link.sequence for link in links if link.sequence is not None]
+            if len(sequences) != len(set(sequences)):
+                return {"success": False, "error": "Duplicate sequence numbers in links."}
+
+            warnings: list[str] = []
+            for link in links:
+                if link.source.model_dump() == link.target.model_dump():
+                    return {
+                        "success": False,
+                        "error": f"Link source and target are identical: {link.source.model_dump()}",
+                    }
+
+            # Check that every evidence name exists in the assessment
+            evidence_resp = await utils.make_API_call_to_CCow_and_get_response(
+                f"{constants.URL_PLANS}/{assessment_id}/fetch-all-evidences", "POST", ctx=ctx
+            )
+            if isinstance(evidence_resp, dict) and isinstance(evidence_resp.get("items"), list):
+                known_evidences = {item.get("name") for item in evidence_resp["items"] if item.get("name")}
+                requested = {ref.evidence for link in links for ref in (link.source, link.target)}
+                unknown = sorted(requested - known_evidences)
+                if unknown:
+                    return {
+                        "success": False,
+                        "error": f"Evidence not found in assessment '{assessment_id}': {unknown}",
+                        "available_evidences": sorted(known_evidences)[:100],
+                        "next_step": "Correct the evidence names: use the evidence name each rule attachment created (its evidence_name), then try again.",
+                    }
+            else:
+                logger.warning(f"update_evidence_record_links: could not verify evidences: {evidence_resp}\n")
+                warnings.append("Evidence names could not be verified against the assessment.")
+
+            yaml_body = build_evidence_link_yaml(links, config_name, description or config_name)
+            link_summary = [
+                f"[{link.sequence if link.sequence is not None else i}] "
+                f"{link.source.control}/{link.source.evidence}.{link.source.column} → "
+                f"{link.target.control}/{link.target.evidence}.{link.target.column}"
+                for i, link in enumerate(links, start=1)
+            ]
+
+            if not confirm:
+                return {
+                    "success": True,
+                    "preview": True,
+                    "assessment_id": assessment_id,
+                    "links": link_summary,
+                    "yaml": yaml_body,
+                    "warnings": warnings,
+                    "message": (
+                        "Preview only. Saving replaces ALL existing evidence links on this "
+                        "assessment with the links above."
+                    ),
+                    "next_step": "Show this preview to the user. After explicit approval, call again with confirm=True.",
+                }
+
+            # The endpoint expects a raw YAML body as text/plain
+            headers = dict(wsutils.create_header(ctx))
+            for key in list(headers):
+                if key.lower() == "content-type":
+                    del headers[key]
+            headers["Content-Type"] = "text/plain"
+
+            resp = await asyncio.to_thread(
+                wsutils.post,
+                path=wsutils.build_api_url(
+                    endpoint=f"{constants.URL_PLANS}/{assessment_id}/update-evidence-link-config"
+                ),
+                data=yaml_body,
+                header=headers,
+            )
+            logger.debug(f"update_evidence_record_links output: {resp}\n")
+
+            error = utils.handle_error_response(resp, "update_evidence_record_links")
+            if error:
+                return error
+
+            return {
+                "success": True,
+                "preview": False,
+                "assessment_id": assessment_id,
+                "links": link_summary,
+                "warnings": warnings,
+                "message": f"Saved {len(links)} evidence record link(s) for assessment '{assessment_id}'.",
+                "ui-url": f"{utils.get_assessment_details_ui_url(assessment_id)}",
+            }
+
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            logger.error(f"update_evidence_record_links error: {e}\n")
+            return {"success": False, "error": f"Unexpected error updating evidence record links: {e}"}

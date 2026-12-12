@@ -13,6 +13,11 @@ class ColumnInfoVO(BaseModel):
         "extra": "ignore"
     }
 
+class ScheduleVO(BaseModel):
+    cron: Optional[str] = ""
+    model_config = {
+        "extra": "ignore"
+    }
 
 class RuleVO(BaseModel):
     ruleId: Optional[str] = ""
@@ -52,6 +57,7 @@ class LinkedControlVO(BaseModel):
     lineage: Optional[list[LineageVO]] = None
     evidences: Optional[list[EvidenceVO]] = None
     rule: Optional[RuleVO] = None
+    schedules: Optional[list[dict]] = None
     model_config = {
         "extra": "ignore"
     }
@@ -81,4 +87,13 @@ class ControlSourceSummaryResponseVO(BaseModel):
     model_config = {
         "extra": "ignore"
     }
+
+
+class FilteredEvidenceInputVO(BaseModel):
+    evidenceName: str = Field(..., description="Name of the source evidence (required)")
+    columnName: str = Field(..., description="Column name in the evidence used for joining/filtering (required)")
+    model_config = {
+        "extra": "ignore"
+    }
+
 

@@ -49,6 +49,20 @@ Subtypes:
 - Pre-built Task: Triggers a predefined task
 - Existing Workflow: Invokes another saved workflow
 
+Set `action.asyncActionExecution` to `true` when the workflow should continue without waiting for the activity to finish. For example, use it to trigger a ticket-creation subworkflow in the background.
+
+```yaml
+action:
+  type: <<action_type>>
+  reference:
+    categoryId: <<category_id>>
+    desc: <<desc>>
+    displayable: <<displayable>>
+    id: <<id>>
+    inputs: <<inputs>>
+  asyncActionExecution: true
+```
+
 
 3. CONDITION NODE
 -----------------
@@ -76,6 +90,8 @@ it automatically triggers the associated system operation (like notifications).
 --------------------
 User-defined variables for storing and passing values between activities. They don't trigger 
 system operations, just hold data for your workflow logic.
+
+In variable activities, always quote the assigned `variableValue` as a YAML string, including numbers and booleans. Examples include `value: '0'`, `value: '1'`, and `value: 'true'`.
 
 Example - Variable:
 ---------------------------------------------------------
@@ -108,10 +124,10 @@ Activity:
           type: Text
           desc: The value to assign to the variable.
           dynamicTypeFrom: 
-          value: [[variable_value]]
+          value: '[[variable_value]]'
       tags:
-      activityType:
-        - VARIABLE
+        activityType:
+          - VARIABLE
 
 spec:
 #List all the custom variable created in activity here
@@ -145,6 +161,12 @@ IMPORTANT
     
 ## Always get the required events, functions, tasks, rules, conditions and everything required to build workflow, Then use them to build the workflow
 
+## MANDATORY CAPABILITY VERIFICATION
+
+  - Before making any assumptions or deciding how to implement a requirement, thoroughly double-check all available workflow activities, functions, rules, tasks, events, conditions and their inputs/options. 
+  - Verify whether any existing capability can fulfil the requirement before concluding that something is unavailable or that an external integration is needed. 
+  - Make decisions only after completing this verification.
+
 ## If confused about any rule or task purpose/functionality, use fetch_rule_readme() or fetch_task_readme() to get documentation
 
 ## Once workflow is created, use workflow id to modify that workflow or create new based on user choice 
@@ -152,6 +174,7 @@ IMPORTANT
 ## Validate the workflow before creating it, mainly validating input & output mappings including formats & types and YAML structure
 ## All the placeholder <<>> this should be replace only with responses don't specify on your own, ex: input_name,input_desc,input_type, event_type,..etc
 ## Include all the field from input,output filed response of activity,event tools ex: options,resource,possible_values,..etc fields.
+## Copy each function's `tags` unchanged from `list_workflow_functions` to `action.reference.tags`, alongside `inputs` and `outputs`. Omit `null` tags.
 
 ## Don't Create any extra state, activity, event that not used anywhere in workflow.
 ## If the input field is required or optional is set to false, then it must not be left empty.
@@ -161,6 +184,34 @@ IMPORTANT
 ## Generate workflow YAML ensuring that inside `spec` the keys `states`, `activities`, `transitions`, and `conditions` are always present, even if empty.
 
 ## Once a workflow is generated, if the user requests any modifications, always fetch the latest configuration using its ID and make the changes on it.
+
+## WORKFLOW README GENERATION (MANDATORY)
+
+  1. Every workflow created must have an AI-generated README.md.
+
+  2. This applies to BOTH workflow creation methods:
+    - create_workflow (workflow created from scratch).
+    - create_workflow_from_blueprint (workflow created from blueprint).
+
+  3. Generate README.md using the final workflow definition. 
+
+  4. README.md must explain:
+    - Workflow purpose and overview.
+    - Trigger event and its payload details.
+    - Each activity and its purpose.
+    - Each activity's input name, type, description and whether it is mandatory or optional.
+    - Input mapping details (Event, previous Activity, User input or Variable).
+    - Activity outputs.
+    - Conditions and their expressions and outcomes.
+    - Workflow variables.
+    - Overall workflow execution sequence.
+    - Expected outcome.
+
+  5. For blueprint workflows, generate README.md only after applying all replacements, configuring inputs and resolving child workflows. Document the final workflow, not the original blueprint.
+
+  6. Generate the README as Markdown content and pass it through the `readme_content` parameter when calling `create_workflow` or `create_workflow_from_blueprint`. Never skip README generation or omit this parameter. After creation, verify that the README was successfully stored. Do not treat the workflow summary or Mermaid diagram as a substitute for README content.
+
+  7. Never create a workflow without README documentation.
 
 1) The output edge of a State node always represents an event. This means that some event (e.g., user action or time-based trigger) will occur before moving to the next node.
 
@@ -236,6 +287,7 @@ inputs:
 EXAMPLE
 --------------------
 expr: '{{Activity.<<activity_customlabel>>.ExtractedValue}} == "FALSE"'
+expr: '{{Variable.<<variable_name>>}} < 3'
 value: Assessment {{Event.<<event_customlabel>>.assessmentName}} has been completed.
 value: Form assigned with ID {{Activity.<<activity_customlabel>>.formAssignmentID}}.
 
@@ -484,6 +536,16 @@ INPUT GUIDANCE:
     - ALL STRINGS IN PROPERTY VALUE MUST BE ENCLOSED IN DOUBLE QUOTES. This applies to all string values in the workflow YAML, including names, descriptions, labels, and any text fields, exclude expr.
     - BOOLEAN VALUES MUST BE STRING FOR ACTIVITY IN YAML.
 
+    ## ACTIVITY INPUT AND OUTPUT VALIDATION
+
+    - Retrieve all activity inputs and outputs, preserving their names, types, descriptions and available metadata.
+    - For dropdown inputs, use only the exact values provided in the available options. Never assume or invent values.
+    - Respect mandatory (`optional: false`) and optional inputs. Never leave mandatory inputs empty.
+    - Map inputs from previous Event or Activity outputs. If the user specifies a source, use that exact source and output field.
+    - Validate that the source and output field exist and their data types match the target input.
+    - If a required input cannot be mapped or the specified mapping is invalid, ask the user how to proceed. Never silently change mappings or invent values.
+    - Preserve all available input properties, including options, resources and possible_values.
+
 Workflow update Guidelines:
   When ever there is change in workflow plan or after getting/confirming all inputs from users, do
   1. Update the workflow summary using update_workflow_summary
@@ -503,8 +565,9 @@ kind: kind
 metadata:
     name: workflowName
     description: workflowDescription
-    summary: workflowsummary (preferably ReadMe)
+    summary: workflowsummary
     mermaidDiagram: workflowMermaidDiagram
+    readMeContent: base64_encoded_readme_content
 spec:
     states:
         End:
@@ -550,4 +613,15 @@ spec:
     - from: Activity 1
         to: End
         type: PassThrough
+
+IMPORTANT:
+- readMeContent must contain the complete README.md content encoded in Base64.
+- Use UTF-8 encoding before Base64 conversion.
+- Do not pass raw Markdown in readMeContent.
+- The README must be generated by AI based on the final workflow configuration.
+- The create_workflow MCP tool is responsible for Base64 encoding and attaching the content to metadata.readMeContent.
+
+## MANDATORY CAPABILITY VERIFICATION
+
+Before making any assumptions or deciding how to implement a requirement, thoroughly double-check all available workflow activities, functions, rules, tasks, events, conditions and their inputs/options. Verify whether any existing capability can fulfil the requirement before concluding that something is unavailable or that an external integration is needed. Make decisions only after completing this verification.
             

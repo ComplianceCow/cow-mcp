@@ -93,6 +93,7 @@ class WorkflowActivityVO(BaseModel):
     inputs: Optional[list[WorkflowInputsVO]] = None
     outputs: Optional[list[WorkflowOutputsVO]] = None
     status: Optional[str] = ""
+    tags: Optional[dict[str, list[str]]] = None
     model_config = {
         "extra": "ignore"
     }
@@ -230,4 +231,13 @@ class TaskReadmeResponseVO(BaseModel):
 class RuleReadmeResponseVO(BaseModel):
     readmeText: Optional[str] = ""
     ruleName: Optional[str] = ""
+    error: Optional[str] = ""
+    
+class WorkflowConfigVO(BaseModel):
+    id: Optional[str] = ""
+    name: Optional[str] = ""
+    error: Optional[str] = ""
+    
+class WorkflowInanceVO(BaseModel):
+    id: Optional[str] = ""
     error: Optional[str] = ""

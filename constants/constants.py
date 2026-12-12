@@ -15,6 +15,13 @@ else:
     headers["Authorization"]= "Basic " + base64.b64encode((cid + ":" + cs).encode("ascii")).decode("ascii")
 
 host = os.environ.get("CCOW_HOST", "http://cowapiservice:80")
+COW_BASE_URL = os.environ.get("COW_BASE_URL", "https://dev.compliancecow.live")
+try:
+    CCOW_API_TIMEOUT = float(os.getenv("CCOW_API_TIMEOUT", "120"))
+except (ValueError, TypeError):
+    CCOW_API_TIMEOUT = 120.0
+
+CCOW_ASSISTANT_VALIDATE_SQL_QUERY_RECORDS_LIMIT = int(os.getenv("CCOW_ASSISTANT_VALIDATE_SQL_QUERY_RECORDS_LIMIT", "3"))
 
 ENABLE_CONTEXTUAL_VECTOR_SEARCH = os.environ.get("ENABLE_CONTEXTUAL_VECTOR_SEARCH", "false").lower() == "true"
 ENABLE_CCOW_API_TOOLS = os.environ.get("ENABLE_CCOW_API_TOOLS", "true").lower() == "true"
@@ -52,12 +59,15 @@ URL_VALIDATE_AUTOMATE_CONTROL = "/v1/llm/automated-control-validation"
 URL_MARK_CONTROL_READY = "/v1/plans/mark-control-ready"
 URL_ADD_CONTROL_OBJECTIVE = "/v5/partner/servicenow/configure-assessment"
 
+URL_LINK_PLAN_CONTROLS = "/v1/link-plan-controls"
 URL_LINK_CONTROL = "/v1/link-plan-controls/bulk-upsert"
+URL_FETCH_MATCHING_ASSET_CONTROLS = "/v2/aggregator/fetch-matching-asset-controls"
 
 # ASSESSMENT RUNS
 URL_PLAN_INSTANCES = "/v1/plan-instances"
 URL_PLAN_INSTANCE_CONTROLS = "/v1/plan-instance-controls"
 URL_PLAN_INSTANCE_EVIDENCES = "/v1/plan-instance-evidences"
+URL_FILTER_EVIDENCE_DATA = "/v1/plan-instance-evidences/filter-evidence-data"
 URL_PLAN_INSTANCE_NOTES = "/v1/notes"
 
 
@@ -66,6 +76,11 @@ URL_DATAHANDLER_FETCH_DATA = "/v1/datahandler/fetch-data"
 # ACTIONS
 URL_FETCH_AVAILABLE_ACTIONS = "/v1/actions/fetch-available-actions"
 URL_ACTIONS_EXECUTIONS = "/v1/actions/executions"
+URL_ACTION_SPECS = "/v1/actions/specs"
+URL_ACTION_DEPLOYMENTS = "/v1/actions/deployments"
+URL_ACTION_BINDINGS = "/v1/actions/bindings"
+URL_ACTION_LOOPBACKS = "/v1/actions/loopbacks"
+
 
 
 # GRAPHDB
@@ -96,6 +111,8 @@ URL_WORKFLOW_PREBUILD_RULES = "/v1/rules"
 URL_WORKFLOW_PREDEFINED_VARIABLES = "/v1/workflow-catalog/predefined-variables"
 
 URL_WORKFLOW_CREATE = "/v3/workflow-configs"
+URL_WORKFLOW_V1 = "/v1/workflow-configs"
+URL_WORKFLOW_INSTANCE = "/v1/workflow-instances"
 
 URL_WORKFLOW_RESOURCE_DATA = "/v2/aggregator/fetch-resource-data"
 
@@ -186,3 +203,19 @@ SANDBOX_EXECUTE_URL = "/v1/sandbox/execute-shell-cmd"
 
 #audit
 AUDIT_HISTORY = "/v1/audits/history"
+
+# custom report
+URL_INSIGHTS_CATEGORY = "/v1/get-insightscategory"
+URL_INSIGHTS_DASHBOARD = "/v1/get-insightsdashboards"
+REPORT_WORKFLOW_APPROVAL_URL = "/ui/custom-reports-workflow"
+
+#application
+URL_APPLICATION_CONFIGS = "/v1/app-configs"
+URL_CREDENTIAL_CONFIGS = "/v1/cred-configs"
+URL_CREATE_APPLICATION = "/v1/credential"
+URL_CREATE_APPLICATION_SCOPE = "/v1/configuration"
+URL_APPLICATION_SCOPE = "/v1/configuration"
+
+URL_PLAYBOOK_FETCH_DATA = "/v1/graphloader/playbook/fetch-data"
+URL_PLAYBOOK_LOAD = "/v1/graphloader/playbook/load"
+URL_PLAYBOOK_VALIDATE = "/v1/graphloader/playbook/validate"

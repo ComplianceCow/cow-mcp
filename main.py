@@ -33,6 +33,12 @@ if "insights" in MCP_TOOLS:
 
 if "rules" in MCP_TOOLS:
     from prompts.rule import rule
+
+if "action" in MCP_TOOLS:
+    from prompts.rule import action_rule
+    from tools.rules import action_rules
+
+if "rules" in MCP_TOOLS or "action" in MCP_TOOLS:
     from tools.rules import rules
 
 if "workflow" in MCP_TOOLS:
@@ -42,6 +48,9 @@ if "workflow" in MCP_TOOLS:
 if "assistant" in MCP_TOOLS:
     from tools.assistant import assistant
     from prompts.assistant import assistant
+
+if "assistantv2" in MCP_TOOLS:
+    from tools.assistant import assistant_v2
 
 if "metric" in MCP_TOOLS:
     from tools.metrics import metrics
@@ -58,6 +67,28 @@ if "audit" in MCP_TOOLS:
     from tools.audit import audit
     from prompts.audit import audit
 
+if "reports" in MCP_TOOLS:
+    from tools.report import report
+    from prompts.report import report
+
+if "applications" in MCP_TOOLS:
+    from tools.applications import applications
+    
+if "playbook" in MCP_TOOLS:
+    from tools.playbook import usecasematcher
+    from prompts.playbook import use_case_matcher_prompt
+    from tools.playbook import usecase_check
+    from tools.playbook import preflight
+    from tools.playbook import rules_index
+    from tools.playbook import verify_run
+    from tools.playbook import design_resolve
+    from tools.playbook import compliance_logic
+    from tools.playbook import evidence_columns
+    from tools.playbook import request_user_input
+    from tools.playbook import prove_rule
+    if os.environ.get("PLAYBOOK_PUSH_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
+        from tools.playbook import usecase_tools
+    
 def signal_handler(sig, frame):
     print("Shutting down...")
     sys.exit(0)
