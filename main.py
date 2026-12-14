@@ -85,6 +85,8 @@ if "playbook" in MCP_TOOLS:
     from tools.playbook import evidence_columns
     from tools.playbook import request_user_input
     from tools.playbook import prove_rule
+    if os.environ.get("PLAYBOOK_BULK_USECASES_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
+        from tools.playbook import playbook
     if os.environ.get("PLAYBOOK_PUSH_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}:
         from tools.playbook import usecase_tools
     

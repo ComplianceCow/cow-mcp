@@ -217,3 +217,5 @@ URL_APPLICATION_SCOPE = "/v1/configuration"
 URL_PLAYBOOK_FETCH_DATA = "/v1/graphloader/playbook/fetch-data"
 URL_PLAYBOOK_LOAD = "/v1/graphloader/playbook/load"
 URL_PLAYBOOK_VALIDATE = "/v1/graphloader/playbook/validate"
+
+URL_ORCHESTRATOR_BULK_USECASES = "/v1/orchestrator-gen-ai/sessions/bulk-usecases"
