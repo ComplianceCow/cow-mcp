@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 import yaml
+from cachetools import TTLCache
 from fastmcp import Context
 
 from mcpconfig.config import mcp
@@ -780,15 +781,32 @@ def check(doc: Any, remediation_columns: dict[str, list[str]] | None, remediatio
     }
 
 
+_blueprint_listing_cache: TTLCache[str, list[dict]] = TTLCache(maxsize=256, ttl=600)
+
+
+def _has_workflow_step(doc: Any) -> bool:
+    steps = (doc.get("spec") or {}).get("steps") if isinstance(doc, dict) and isinstance(doc.get("spec"), dict) else None
+    return isinstance(steps, list) and any(isinstance(s, dict) and s.get("type") == "create_workflow" for s in steps)
+
+
 async def _blueprint_listing(ctx: Context | None) -> list[dict] | None:
-    """The workflow blueprints the platform lists (folder, description, hasDefinition), or None when they cannot be read: the check is then skipped."""
+    """The workflow blueprints the platform lists (folder, description, hasDefinition), or None when they cannot be read: the check is then skipped.
+    A listing that was read is kept per tenant for the cache's ttl; a failure is never kept, nor a listing whose tenant is unknown."""
+    domain = preflight.identity_of(ctx).get("domainName")
+    cached = _blueprint_listing_cache.get(domain) if domain else None
+    if cached is not None:
+        return cached
     try:
         from tools.workflow import blueprint_inspect
         output = await utils.make_API_call_to_CCow_and_get_response("/pc-api/v1/workflows", method="GET", request_body={"fields": "basic"}, ctx=ctx)
         listing = blueprint_inspect.summarize_listing(output, None) if isinstance(output, dict) and "items" in output else None
-        return listing if isinstance(listing, list) else None
     except Exception:
         return None
+    if not isinstance(listing, list):
+        return None
+    if domain:
+        _blueprint_listing_cache[domain] = listing
+    return listing
 
 
 async def _backend_validation(yaml_text: str, ctx: Context | None) -> dict:
@@ -874,7 +892,7 @@ async def check_use_case_design(yaml_text: str, remediation_columns: dict[str, l
     if problem:
         return {"valid": False, "errors": [problem], "warnings": [], "checked": {"steps": 0}}
     result = check(doc, remediation_columns, bool(remediation_confirmed_by_user), user_configurable, rule_systems, new_rules, rule_app_types, existing_applications, existing_controls, bool(record_links_confirmed_by_user), matched_use_case_id)
-    blueprint_errors = blueprint_fit.issues(doc, await _blueprint_listing(ctx)) if isinstance(doc, dict) else []
+    blueprint_errors = blueprint_fit.issues(doc, await _blueprint_listing(ctx)) if _has_workflow_step(doc) else []
     if blueprint_errors:
         result["errors"] = list(result["errors"]) + blueprint_errors
         result["valid"] = False

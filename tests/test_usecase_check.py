@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -24,8 +25,37 @@ def workflow(step_id, evidence, prerequisites, level="L2", folder="JiraGenericWo
             "refs": {"workflow": folder}, "config": {"evidenceName": evidence}}
 
 
-def doc(*steps):
-    return {"spec": {"steps": list(steps)}}
+def complete(step):
+    """The step with every catalog step key, so the shape check passes; a key the test leaves out reads as None, as it did when absent."""
+    if not isinstance(step, dict):
+        return step
+    return {**dict.fromkeys(u.STEP_KEYS), "intentPhrases": {"inScope": [step.get("name") or step.get("id") or "step"]}, **step}
+
+
+def with_scopes(steps):
+    """The steps, plus an application and its application scope for every L1 asset that has none, listed in the prerequisites of its non-SQL L1 rules."""
+    def asset(s):
+        if not isinstance(s, dict) or s.get("level") != "L1" or s.get("type") not in ("create_control", "create_rule"):
+            return None
+        return (s.get("refs") or {}).get("assessment") or (s.get("config") or {}).get("assessmentName")
+
+    scoped = {str((s.get("config") or {}).get("assessment")) for s in steps if isinstance(s, dict) and s.get("type") == "create_application_scope"}
+    added, out = [], []
+    for s in steps:
+        key = asset(s)
+        if key and str(key) not in scoped:
+            scoped.add(str(key))
+            added += [{"id": f"app-{key}", "type": "create_application", "name": f"app-{key}", "config": {"applicationType": "NoCredApp"}},
+                      {"id": f"scope-{key}", "type": "create_application_scope", "prerequisiteSteps": [f"app-{key}"], "config": {"assessment": key}}]
+        if key and s.get("type") == "create_rule" and not (s.get("config") or {}).get("sql"):
+            s = {**s, "prerequisiteSteps": [*(s.get("prerequisiteSteps") or []), f"scope-{key}"]}
+        out.append(s)
+    return added + out
+
+
+def doc(*steps, scoped=True):
+    steps = with_scopes(list(steps)) if scoped else list(steps)
+    return {"spec": {"intentPhrases": {"inScope": ["check the use case"]}, "steps": [complete(s) for s in steps]}}
 
 
 def errors(document, rc=None, confirmed=True, user_configurable=None, rule_systems=None):
@@ -159,7 +189,7 @@ class EvidenceStructure(unittest.TestCase):
 
     def test_keys_out_of_order_are_reported(self):
         select = columns(first=["Source", "System"] + u.FIRST_KEYS[2:])
-        self.assertTrue(any("first seven columns" in m for m in messages(doc(rule("r", "OkReport", select)))))
+        self.assertTrue(any("first eight columns" in m for m in messages(doc(rule("r", "OkReport", select)))))
 
     def test_a_requirement_key_after_the_verdict_columns_is_reported(self):
         select = ", ".join(u.FIRST_KEYS + u.LAST_KEYS + ["Extra"])
@@ -198,9 +228,9 @@ class Remediation(unittest.TestCase):
         self.assertEqual(len(got), 1)
         self.assertIn("TicketID, JiraTicketURL", got[0])
 
-    def test_a_column_after_the_verdict_columns_is_not_at_position_8(self):
+    def test_a_column_after_the_verdict_columns_is_not_at_position_9(self):
         select = ", ".join(u.FIRST_KEYS + u.LAST_KEYS + TICKET)
-        self.assertTrue(any("not at position 8" in m for m in messages(doc(rule("r", "OkReport", select), workflow("w", "OkReport", ["r"])), {"OkReport": TICKET})))
+        self.assertTrue(any("not at position 9" in m for m in messages(doc(rule("r", "OkReport", select), workflow("w", "OkReport", ["r"])), {"OkReport": TICKET})))
 
     def test_select_star_on_an_anchored_evidence_is_an_error(self):
         self.assertTrue(any("SELECT *" in m for m in messages(doc(rule("r", "OkReport", "*"), workflow("w", "OkReport", ["r"])), {"OkReport": TICKET})))
@@ -376,7 +406,66 @@ class TheTool(unittest.TestCase):
 
     def test_a_valid_document_passes_through_the_tool(self):
         text = yaml.safe_dump(doc(rule("r", "OkReport", columns(EXTRAS, TICKET)), workflow("w", "OkReport", ["r"])), sort_keys=False)
-        self.assertTrue(asyncio.run(u.check_use_case_design(text, {"OkReport": TICKET}, True))["valid"])
+        with mock.patch.object(u, "_blueprint_listing", mock.AsyncMock(return_value=None)), \
+             mock.patch.object(u, "_backend_validation", mock.AsyncMock(return_value={"valid": True})), \
+             mock.patch.object(u.design_store, "save", return_value=None):
+            self.assertTrue(asyncio.run(u.check_use_case_design(text, {"OkReport": TICKET}, True))["valid"])
+
+    def test_the_backends_errors_make_the_document_invalid(self):
+        text = yaml.safe_dump(doc(rule("r", "OkReport", columns(EXTRAS))), sort_keys=False)
+        with mock.patch.object(u, "_backend_validation", mock.AsyncMock(return_value={"valid": False, "validation_errors": ["bad step"]})):
+            result = asyncio.run(u.check_use_case_design(text, remediation_confirmed_by_user=True))
+        self.assertFalse(result["valid"])
+        self.assertEqual([(e["check"], e["message"]) for e in result["errors"]], [("backend", "bad step")])
+
+
+class BlueprintListing(unittest.TestCase):
+    LISTING = {"items": {"JiraGenericWorkflow_PlaybookVersion": {"config": {"metadata": {"name": "Jira", "description": "Creates a Jira ticket"}}}}}
+
+    def setUp(self):
+        u._blueprint_listing_cache.clear()
+        self.addCleanup(u._blueprint_listing_cache.clear)
+
+    def call(self, domain="uat"):
+        with mock.patch("tools.playbook.preflight.identity_of", return_value={"domainName": domain} if domain else {}):
+            return asyncio.run(u._blueprint_listing(None))
+
+    def test_a_design_without_a_workflow_step_does_not_list_blueprints(self):
+        text = yaml.safe_dump(doc(rule("r", "OkReport", columns(EXTRAS))), sort_keys=False)
+        with mock.patch.object(u, "_blueprint_listing", mock.AsyncMock()) as listing:
+            asyncio.run(u.check_use_case_design(text))
+        listing.assert_not_called()
+
+    def test_a_design_with_a_workflow_step_lists_blueprints(self):
+        text = yaml.safe_dump(doc(rule("r", "OkReport", columns(EXTRAS, TICKET)), workflow("w", "OkReport", ["r"])), sort_keys=False)
+        with mock.patch.object(u, "_blueprint_listing", mock.AsyncMock(return_value=None)) as listing:
+            asyncio.run(u.check_use_case_design(text, {"OkReport": TICKET}, True))
+        listing.assert_awaited_once()
+
+    def test_a_listing_is_read_once_per_tenant_within_the_ttl(self):
+        with mock.patch.object(u.utils, "make_API_call_to_CCow_and_get_response", mock.AsyncMock(return_value=self.LISTING)) as api:
+            first, second = self.call(), self.call()
+            self.call("other")
+        self.assertEqual(first, second)
+        self.assertEqual(first[0]["folder"], "JiraGenericWorkflow_PlaybookVersion")
+        self.assertEqual(api.await_count, 2)
+
+    def test_an_expired_listing_is_read_again(self):
+        now = [0.0]
+        cache = u.TTLCache(maxsize=4, ttl=u._blueprint_listing_cache.ttl, timer=lambda: now[0])
+        with mock.patch.object(u, "_blueprint_listing_cache", cache), \
+             mock.patch.object(u.utils, "make_API_call_to_CCow_and_get_response", mock.AsyncMock(return_value=self.LISTING)) as api:
+            self.call()
+            now[0] = cache.ttl + 1
+            self.call()
+        self.assertEqual(api.await_count, 2)
+
+    def test_a_failure_or_an_unknown_tenant_is_not_kept(self):
+        with mock.patch.object(u.utils, "make_API_call_to_CCow_and_get_response", mock.AsyncMock(side_effect=RuntimeError)):
+            self.assertIsNone(self.call())
+        with mock.patch.object(u.utils, "make_API_call_to_CCow_and_get_response", mock.AsyncMock(return_value=self.LISTING)):
+            self.call(None)
+        self.assertEqual(u._blueprint_listing_cache, {})
 
 
 if __name__ == "__main__":
@@ -415,10 +504,10 @@ class RuleApplicationTypes(unittest.TestCase):
         document = doc(self.app("o", "HttpRequest"), self.scope(["o"]), self.rule("X"))
         self.assertTrue(any("no entry for the L1 rule 'X'" in e["message"] for e in self.run_check(document, {})["errors"]))
 
-    def test_a_missing_scope_is_only_a_warning(self):
-        got = self.run_check(doc(self.rule("X")), {"X": "HttpRequest"})
-        self.assertEqual(got["errors"], [])
-        self.assertTrue(got["warnings"])
+    def test_a_missing_scope_is_only_a_warning_for_the_type_check(self):
+        got = self.run_check(doc(self.rule("X"), scoped=False), {"X": "HttpRequest"})
+        self.assertEqual([e["check"] for e in got["errors"]], ["application-scope"])
+        self.assertTrue(any(w["check"] == "l1-app-types" for w in got["warnings"]))
 
     def test_nothing_is_checked_without_the_map(self):
         self.assertEqual(u.check(doc(self.rule("X")), None, True)["errors"], [])
