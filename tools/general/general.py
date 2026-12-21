@@ -83,7 +83,8 @@ def read_file(uri: str, max_chars: int = 8000) -> dict:
         }
         
     except Exception as e:
-        return {"error": f"Failed to read file: {str(e)}", "uri": uri}
+        logger.error(traceback.format_exc())
+        return {"error": utils.error_message("read file", e), "uri": uri}
 
 # @mcp.tool()
 def read_resource(uri: str, max_chars: int = 8000) -> dict:
@@ -163,4 +164,4 @@ if constants.ENABLE_DOWNLOADABLE_FILE:
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error("create_downloadable_file: {}\n".format(e))
-            return {"error": "Facing internal error"}
+            return {"error": utils.error_message("read resource", e)}

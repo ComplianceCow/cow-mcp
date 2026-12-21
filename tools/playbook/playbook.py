@@ -53,4 +53,4 @@ async def playbook_bulk_create_usecase_sessions(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("playbook_bulk_create_usecase_sessions error: {}\n".format(e))
-        return playbook_vo.BulkUseCaseSessionsResponseVO(error="Facing internal error")
+        return playbook_vo.BulkUseCaseSessionsResponseVO(error=utils.error_message("create the use case sessions", e))

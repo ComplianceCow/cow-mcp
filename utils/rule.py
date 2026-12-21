@@ -1073,9 +1073,10 @@ def fetch_cc_rule_by_id(rule_id: str, ctx: Optional[Context] = None) -> dict[str
             path=wsutils.build_api_url(endpoint=f"{constants.URL_GET_CC_RULE_BY_ID.replace('{id}',rule_id)}"),
             header=headers
         )
-        return rule_response
+        return rule_response or {}
     except Exception as e:
-        return {"error": f"Failed to fetch the rule: {e}"}
+        logger.error(f"fetch_cc_rule_by_id error: {e}")
+        return {"error": utils.error_message(f"fetch rule '{rule_id}'", e)}
     
 def fetch_cc_rule_by_name(rule_name: str, ctx: Optional[Context] = None) -> dict[str, Any]:
     params={
@@ -1097,7 +1098,8 @@ def fetch_cc_rule_by_name(rule_name: str, ctx: Optional[Context] = None) -> dict
         else:
             return []
     except Exception as e:
-        return {"error": f"Failed to fetch the rule: {e}"}
+        logger.error(f"fetch_cc_rule_by_name error: {e}")
+        return {"error": utils.error_message(f"fetch rule '{rule_name}'", e)}
     
 def attach_rule_to_control_api(control_id: str, body:dict, ctx: Optional[Context] = None) -> dict[str, Any]:
 
@@ -1114,7 +1116,8 @@ def attach_rule_to_control_api(control_id: str, body:dict, ctx: Optional[Context
         return {"success":True ,"status": "attached", "message": "Rule attached to control successfully", "timestamp": datetime.now().isoformat()}
     
     except Exception as e:
-        return {"error": f"Failed while associating rule with control: {e}"}
+        logger.error(f"attach_rule_to_control_api error: {e}")
+        return {"error": utils.error_message(f"attach the rule to control {control_id}", e)}
 
 def validate_and_format_content(content: str, file_format: str) -> tuple[str, bool, str]:
     """Validate and format content based on file type. Returns (formatted_content, is_valid, message)."""

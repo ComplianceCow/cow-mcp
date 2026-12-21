@@ -44,7 +44,7 @@ def run(progress_lines, files, apps=(OKTA,), struct=None, status="COMPLETED", wa
     async def file(url):
         return files.get(url, {"display_content": "[]"})
 
-    return asyncio.run(p.prove("R", None, wait, None, {"structure": structure_, "apps": apps_, "execute": execute, "progress": progress, "file": file}))
+    return asyncio.run(p.prove("R", None, wait, adapters={"structure": structure_, "apps": apps_, "execute": execute, "progress": progress, "file": file}))
 
 
 class Helpers(unittest.TestCase):
@@ -87,7 +87,7 @@ class Prove(unittest.TestCase):
     def test_a_rule_whose_tasks_log_no_error_passes_with_its_output_rows(self):
         got = run([line("t1-GetOktaUsers", LogFile="log", OktaUsers="out")], {"log": {"display_content": "[]"}, "out": rows(3)})
         self.assertEqual(got["verdict"], "PASS")
-        self.assertEqual(got["tasks"][0]["outputs"], [{"name": "OktaUsers", "format": "json", "sizeKb": None, "rows": 3, "sample": [{"UserStatus": "ACTIVE"}] * 3, "emptyShare": 0.0}])
+        self.assertEqual(got["tasks"][0]["outputs"], [{"name": "OktaUsers", "format": "json", "sizeKb": None, "rows": 3, "columns": ["UserStatus"], "sample": [{"UserStatus": "ACTIVE"}] * 3, "emptyShare": 0.0}])
         self.assertEqual(run.payload["applications"][0]["applicationId"], "a1")
 
     def test_the_first_error_is_the_cause_and_the_later_ones_are_consequences(self):
@@ -113,7 +113,7 @@ class Prove(unittest.TestCase):
         parquet = {"file_format": "parquet", "file_size_kb": 13.9, "display_content": "Error processing Parquet: no engine"}
         got = run([line("t1", LogFile="log", Users="out")], {"log": {"file_format": "json", "display_content": "[]"}, "out": parquet})
         self.assertEqual(got["verdict"], "PASS")
-        self.assertNotIn("warning", got)
+        self.assertNotIn("Users", got.get("warning", ""))
         self.assertEqual((got["tasks"][0]["outputs"][0]["rows"], got["tasks"][0]["outputs"][0]["sizeKb"]), (None, 13.9))
 
     def test_an_output_file_of_size_zero_is_an_empty_output(self):
@@ -130,6 +130,7 @@ class Prove(unittest.TestCase):
         got = run([], {}, apps=(UNVALIDATED,))
         self.assertEqual(got["verdict"], "NEEDS_APPLICATION")
         self.assertEqual(got["missingApplicationTypes"], ["oktaconnector"])
+        self.assertEqual(got["unvalidatedApplications"], {"oktaconnector": [{"name": "Other", "id": "a2"}]})
 
     def test_two_validated_applications_of_the_type_ask_for_a_choice_and_run_nothing(self):
         got = run([], {}, apps=(OKTA, {**OKTA, "id": "a3", "credentialName": "Second Okta"}))
@@ -139,7 +140,7 @@ class Prove(unittest.TestCase):
     def test_a_rule_that_cannot_be_read_is_not_found(self):
         async def none():
             return None
-        got = asyncio.run(p.prove("R", None, 5, None, {"structure": none}))
+        got = asyncio.run(p.prove("R", None, 5, adapters={"structure": none}))
         self.assertEqual(got["verdict"], "NOT_FOUND")
 
     def test_an_execution_that_never_finishes_times_out(self):
@@ -155,7 +156,7 @@ class Prove(unittest.TestCase):
         async def progress(_):
             return {"continue_polling": True, "status": "INPROGRESS"}
 
-        got = asyncio.run(p.prove("R", None, 0, None, {"structure": structure_, "apps": apps_, "execute": execute, "progress": progress, "file": None}))
+        got = asyncio.run(p.prove("R", None, 0, adapters={"structure": structure_, "apps": apps_, "execute": execute, "progress": progress, "file": None}))
         self.assertEqual(got["verdict"], "TIMEOUT")
 
     def test_an_execution_that_does_not_start_is_a_failure(self):
@@ -168,7 +169,7 @@ class Prove(unittest.TestCase):
         async def execute(_):
             return {"error": "bad"}
 
-        got = asyncio.run(p.prove("R", None, 5, None, {"structure": structure_, "apps": apps_, "execute": execute}))
+        got = asyncio.run(p.prove("R", None, 5, adapters={"structure": structure_, "apps": apps_, "execute": execute}))
         self.assertEqual(got["verdict"], "FAIL")
 
 

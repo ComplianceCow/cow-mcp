@@ -1,3 +1,4 @@
+import traceback
 from typing import List
 from typing import Tuple
 
@@ -20,14 +21,15 @@ async def get_default_ccf_assessment(ctx: Context | None = None) -> vo.Assessmen
         
         if isinstance(output, str) or  "error" in output:
             logger.error("get_default_ccf_assessment error: {}\n".format(output))
-            return vo.AssessmentVO(error="Facing internal error")
+            return vo.AssessmentVO(error=utils.error_message("get the default CCF assessment", output))
     
         assessment=vo.AssessmentVO(**output)
         logger.debug("assessment: {}\n".format(output))
         return assessment
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("get_default_ccf_assessment error: {}\n".format(e))
-        return vo.AssessmentVO(error="Facing internal error")
+        return vo.AssessmentVO(error=utils.error_message("get the default CCF assessment", e))
     
 
 @mcp.tool()
@@ -45,11 +47,12 @@ async def get_ccf_control_last_run_date(ccfControlIDs: list[str], ctx: Context |
         
         if isinstance(output, str) or  "error" in output:
             logger.error("get_ccf_control_last_run_date error: {}\n".format(output))
-            return vo.ControlsLastRunDate(error="Facing internal error")
+            return vo.ControlsLastRunDate(error=utils.error_message("get the last run date of the CCF control", output))
     
         assessment=vo.ControlsLastRunDate(**output)
         logger.debug("last run date: {}\n".format(output))
         return assessment
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("get_ccf_control_last_run_date error: {}\n".format(e))
-        return vo.ControlsLastRunDate(error="Facing internal error")
+        return vo.ControlsLastRunDate(error=utils.error_message("get the last run date of the CCF control", e))

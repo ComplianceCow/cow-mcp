@@ -24,7 +24,6 @@ from tools.workflow import rule_lookup
 import yaml
 from fastmcp import Context
 
-import constants.error_constants as error_constants
 
 @mcp.tool()
 async def list_workflow_event_categories(ctx: Context | None = None) -> vo.WorkflowEventCategoryListVO:
@@ -47,7 +46,7 @@ async def list_workflow_event_categories(ctx: Context | None = None) -> vo.Workf
         
         if isinstance(output, str) or  "error" in output:
             logger.error("workflow event categories error: {}\n".format(output))
-            return vo.WorkflowEventCategoryListVO(error="Facing internal error")
+            return vo.WorkflowEventCategoryListVO(error=utils.error_message("list workflow event categories", output))
         
         eventCategories: list[vo.WorkflowEventCategoryItemVO]=[]
         for item in output["items"]:
@@ -60,7 +59,7 @@ async def list_workflow_event_categories(ctx: Context | None = None) -> vo.Workf
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("workflow event categories: {}\n".format(e))
-        return vo.WorkflowEventCategoryListVO(error="Facing internal error")
+        return vo.WorkflowEventCategoryListVO(error=utils.error_message("list workflow event categories", e))
 
 @mcp.tool()
 async def list_workflow_events(ctx: Context | None = None) -> vo.WorkflowEventListVO:
@@ -108,7 +107,7 @@ async def list_workflow_events(ctx: Context | None = None) -> vo.WorkflowEventLi
         
         if isinstance(output, str) or "error" in output:
             logger.error(f"Failed to fetch events: {output}")
-            return vo.WorkflowEventListVO(error="Failed to retrieve events")
+            return vo.WorkflowEventListVO(error=utils.error_message("list workflow events", output))
         
         systemEvents: list[vo.WorkflowEventVO] = []
         customEvents: list[vo.WorkflowEventVO] = []
@@ -130,7 +129,7 @@ async def list_workflow_events(ctx: Context | None = None) -> vo.WorkflowEventLi
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("workflow events: {}\n".format(e))
-        return vo.WorkflowEventListVO(error="Facing internal error")
+        return vo.WorkflowEventListVO(error=utils.error_message("list workflow events", e))
 
 @mcp.tool()
 async def list_workflow_activity_types(ctx: Context | None = None) -> list[str]:
@@ -150,7 +149,7 @@ async def list_workflow_activity_types(ctx: Context | None = None) -> list[str]:
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_workflow_activity_types error: {}\n".format(e))
-        return "Facing internal error"
+        return utils.error_message("list workflow activity types", e)
 
 @mcp.tool()
 async def list_workflow_function_categories(ctx: Context | None = None) -> vo.WorkflowActivityCategoryListVO:
@@ -173,7 +172,7 @@ async def list_workflow_function_categories(ctx: Context | None = None) -> vo.Wo
         
         if isinstance(output, str) or  "error" in output:
             logger.error("workflow activity categories error: {}\n".format(output))
-            return vo.WorkflowActivityCategoryListVO(error="Facing internal error")
+            return vo.WorkflowActivityCategoryListVO(error=utils.error_message("list workflow function categories", output))
         
         activityCategories: list[vo.WorkflowActivityCategoryItemVO]=[]
         for item in output["items"]:
@@ -186,7 +185,7 @@ async def list_workflow_function_categories(ctx: Context | None = None) -> vo.Wo
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("workflow activity categories: {}\n".format(e))
-        return vo.WorkflowActivityCategoryListVO(error="Facing internal error")
+        return vo.WorkflowActivityCategoryListVO(error=utils.error_message("list workflow function categories", e))
 
 @mcp.tool()
 async def list_workflow_functions(ctx: Context | None = None) -> vo.WorkflowActivityListVO:
@@ -218,7 +217,7 @@ async def list_workflow_functions(ctx: Context | None = None) -> vo.WorkflowActi
         
         if isinstance(output, str) or  "error" in output:
             logger.error("workflow activities error: {}\n".format(output))
-            return vo.WorkflowActivityListVO(error="Facing internal error")
+            return vo.WorkflowActivityListVO(error=utils.error_message("list workflow functions", output))
         
         activities: list[vo.WorkflowActivityVO]=[]
         for item in output["items"]:
@@ -231,7 +230,7 @@ async def list_workflow_functions(ctx: Context | None = None) -> vo.WorkflowActi
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("workflow activities: {}\n".format(e))
-        return vo.WorkflowActivityListVO(error="Facing internal error")
+        return vo.WorkflowActivityListVO(error=utils.error_message("list workflow functions", e))
 
 @mcp.tool()
 async def list_workflow_rules(ctx: Context | None = None) -> vo.WorkflowRuleListVO:
@@ -260,7 +259,7 @@ async def list_workflow_rules(ctx: Context | None = None) -> vo.WorkflowRuleList
         
         if isinstance(output, str) or  "error" in output:
             logger.error("workflow rules error: {}\n".format(output))
-            return vo.WorkflowRuleListVO(error="Facing internal error")
+            return vo.WorkflowRuleListVO(error=utils.error_message("list workflow rules", output))
         
         for item in output.get("items", []):
             if "ruleInputs" in item and isinstance(item["ruleInputs"], dict):
@@ -289,7 +288,7 @@ async def list_workflow_rules(ctx: Context | None = None) -> vo.WorkflowRuleList
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("workflow rules: {}\n".format(e))
-        return vo.WorkflowRuleListVO(error="Facing internal error")
+        return vo.WorkflowRuleListVO(error=utils.error_message("list workflow rules", e))
 
 @mcp.tool()
 async def fetch_workflow_rule(name: str, ctx: Context | None = None) -> vo.WorkflowRuleListVO:
@@ -320,7 +319,7 @@ async def fetch_workflow_rule(name: str, ctx: Context | None = None) -> vo.Workf
         
         if isinstance(output, str) or "error" in output:
             logger.error("workflow rule error: {}\n".format(output))
-            return vo.WorkflowRuleListVO(error="Facing internal error")
+            return vo.WorkflowRuleListVO(error=utils.error_message("fetch workflow rule", output))
         
         for item in output.get("items", []):
             if "ruleInputs" in item and isinstance(item["ruleInputs"], dict):
@@ -348,7 +347,7 @@ async def fetch_workflow_rule(name: str, ctx: Context | None = None) -> vo.Workf
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_workflow_rule error: {}\n".format(e))
-        return vo.WorkflowRuleListVO(error="Facing internal error")
+        return vo.WorkflowRuleListVO(error=utils.error_message("fetch workflow rule", e))
 
 @mcp.tool()
 async def fetch_task_readme(name: str, ctx: Context | None = None) -> vo.TaskReadmeResponseVO:
@@ -376,7 +375,7 @@ async def fetch_task_readme(name: str, ctx: Context | None = None) -> vo.TaskRea
         
         if isinstance(output, str) or "error" in output:
             logger.error("task readme error: {}\n".format(output))
-            return vo.TaskReadmeResponseVO(error="Facing internal error")
+            return vo.TaskReadmeResponseVO(error=utils.error_message("fetch the task README", output))
         
         if not output.get("items") or len(output["items"]) == 0:
             logger.warning(f"No task found with name: {name}")
@@ -396,12 +395,12 @@ async def fetch_task_readme(name: str, ctx: Context | None = None) -> vo.TaskRea
             return vo.TaskReadmeResponseVO(readmeText=readme_text, taskName=task_name)
         except Exception as decode_error:
             logger.error(f"Failed to decode README data for task {name}: {decode_error}")
-            return vo.TaskReadmeResponseVO(taskName=task_name, error=f"Failed to decode README data for task: {name}")
+            return vo.TaskReadmeResponseVO(taskName=task_name, error=f"Could not read the README of task '{name}': its content is not valid base64-encoded UTF-8 text.")
 
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_task_readme error: {}\n".format(e))
-        return vo.TaskReadmeResponseVO(error="Facing internal error")
+        return vo.TaskReadmeResponseVO(error=utils.error_message("fetch the task README", e))
 
 @mcp.tool()
 async def fetch_rule_readme_documentaion(name: str, ctx: Context | None = None) -> vo.RuleReadmeResponseVO:
@@ -429,7 +428,7 @@ async def fetch_rule_readme_documentaion(name: str, ctx: Context | None = None) 
         
         if isinstance(output, str) or "error" in output:
             logger.error("rule readme error: {}\n".format(output))
-            return vo.RuleReadmeResponseVO(error="Facing internal error")
+            return vo.RuleReadmeResponseVO(error=utils.error_message("fetch the rule README", output))
         
         if not output.get("items") or len(output["items"]) == 0:
             logger.warning(f"No rule found with name: {name}")
@@ -479,7 +478,7 @@ async def fetch_rule_readme_documentaion(name: str, ctx: Context | None = None) 
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_rule_readme error: {}\n".format(e))
-        return vo.RuleReadmeResponseVO(error="Facing internal error")
+        return vo.RuleReadmeResponseVO(error=utils.error_message("fetch the rule README", e))
 
 @mcp.tool()
 async def list_workflow_tasks(ctx: Context | None = None) -> vo.WorkflowTaskListVO:
@@ -509,7 +508,7 @@ async def list_workflow_tasks(ctx: Context | None = None) -> vo.WorkflowTaskList
         
         if isinstance(output, str) or  "error" in output:
             logger.error("workflow prebuild tasks error: {}\n".format(output))
-            return vo.WorkflowTaskListVO(error="Facing internal error")
+            return vo.WorkflowTaskListVO(error=utils.error_message("list workflow tasks", output))
 
         tasks: list[vo.WorkflowTaskVO]=[]
         for item in output["items"]:
@@ -522,7 +521,7 @@ async def list_workflow_tasks(ctx: Context | None = None) -> vo.WorkflowTaskList
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("prebuild tasks error: {}\n".format(e))
-        return vo.WorkflowTaskListVO(error="Facing internal error")
+        return vo.WorkflowTaskListVO(error=utils.error_message("list workflow tasks", e))
 
 @mcp.tool()
 async def list_workflow_condition_categories(ctx: Context | None = None) -> vo.WorkflowConditionCategoryListVO:
@@ -545,7 +544,7 @@ async def list_workflow_condition_categories(ctx: Context | None = None) -> vo.W
         
         if isinstance(output, str) or  "error" in output:
             logger.error("workflow condition categories error: {}\n".format(output))
-            return vo.WorkflowConditionCategoryListVO(error="Facing internal error")
+            return vo.WorkflowConditionCategoryListVO(error=utils.error_message("list workflow condition categories", output))
         
         conditionCategories: list[vo.WorkflowConditionCategoryItemVO]=[]
         for item in output["items"]:
@@ -558,7 +557,7 @@ async def list_workflow_condition_categories(ctx: Context | None = None) -> vo.W
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("workflow condition categories: {}\n".format(e))
-        return vo.WorkflowConditionCategoryListVO(error="Facing internal error")
+        return vo.WorkflowConditionCategoryListVO(error=utils.error_message("list workflow condition categories", e))
 
 @mcp.tool()
 async def list_workflow_conditions(ctx: Context | None = None) -> vo.WorkflowConditionListVO:
@@ -588,7 +587,7 @@ async def list_workflow_conditions(ctx: Context | None = None) -> vo.WorkflowCon
         
         if isinstance(output, str) or  "error" in output:
             logger.error("workflow conditions error: {}\n".format(output))
-            return vo.WorkflowConditionListVO(error="Facing internal error")
+            return vo.WorkflowConditionListVO(error=utils.error_message("list workflow conditions", output))
         
         conditions: list[vo.WorkflowConditionVO]=[]
         for item in output["items"]:
@@ -601,7 +600,7 @@ async def list_workflow_conditions(ctx: Context | None = None) -> vo.WorkflowCon
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("workflow conditions: {}\n".format(e))
-        return vo.WorkflowConditionListVO(error="Facing internal error")
+        return vo.WorkflowConditionListVO(error=utils.error_message("list workflow conditions", e))
 
 @mcp.tool()
 async def fetch_workflow_resource_data(resource: str, ctx: Context | None = None) -> dict | str:
@@ -632,7 +631,7 @@ async def fetch_workflow_resource_data(resource: str, ctx: Context | None = None
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_user_blocks error: {}\n".format(e))
-        return "Facing internal error"
+        return utils.error_message("fetch workflow resource data", e)
 
 @mcp.tool()
 async def create_workflow(workflow_yaml: str, ctx: Context | None = None, readme_content: str | None = None) -> str:
@@ -693,7 +692,7 @@ async def create_workflow(workflow_yaml: str, ctx: Context | None = None, readme
 
         if not (output and isinstance(output, dict) and output.get("status") and output["status"].get("id")):
             logger.error(f"Failed to create workflow: {output}")
-            return f"Failed to create workflow: {output}"
+            return utils.error_message("create the workflow", output)
 
         workflow_id = output["status"]["id"]
 
@@ -785,7 +784,7 @@ async def create_workflow(workflow_yaml: str, ctx: Context | None = None, readme
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("create_workflow: {}\n".format(e))
-        return "Facing internal error"
+        return utils.error_message("create workflow", e)
 
 @mcp.tool()
 async def list_workflows(ctx: Context | None = None) -> list | str:
@@ -805,7 +804,7 @@ async def list_workflows(ctx: Context | None = None) -> list | str:
         
         if isinstance(output, str) or  "error" in output:
             logger.error("list_workflows error: {}\n".format(output))
-            return "Facing internal error"
+            return utils.error_message("list workflows", output)
         if "items" in output:
             for item in output["items"]:
                 utils.trimWorkflowDetails(item)
@@ -823,7 +822,7 @@ async def list_workflows(ctx: Context | None = None) -> list | str:
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("create_workflow: {}\n".format(e))
-        return "Facing internal error"
+        return utils.error_message("list workflows", e)
 
 
 @mcp.tool()
@@ -842,7 +841,7 @@ async def get_workflow_by_name(name: str, ctx: Context | None = None) -> dict | 
 
         if isinstance(output, str) or  "error" in output:
             logger.error("get_workflow_by_name error: {}\n".format(output))
-            return "Facing internal error"
+            return utils.error_message("get workflow by name", output)
         if "items" in output and isinstance(output["items"], list):
             for item in output["items"]:
                 utils.trimWorkflowDetails(item, True)
@@ -852,11 +851,11 @@ async def get_workflow_by_name(name: str, ctx: Context | None = None) -> dict | 
                 item["uiUrl"] = utils.get_workflow_config_ui_url(workflow_id) if workflow_id else ""
                 return item
             return "No workflow found with the given name"
-        return "Facing internal error"
+        return utils.error_message("get workflow by name", None)
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_workflow_by_name: {}\n".format(e))
-        return "Facing internal error"
+        return utils.error_message("get workflow by name", e)
 
 @mcp.tool()
 async def fetch_workflow_details(id:str, ctx: Context | None = None) -> dict | str:
@@ -872,14 +871,14 @@ async def fetch_workflow_details(id:str, ctx: Context | None = None) -> dict | s
         
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_workflow_details error: {}\n".format(output))
-            return "Facing internal error"
+            return utils.error_message("fetch workflow details", output)
         if isinstance(output, dict):
             output["uiUrl"] = utils.get_workflow_config_ui_url(id) if id else ""
         return output
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_workflow_details: {}\n".format(e))
-        return "Facing internal error"
+        return utils.error_message("fetch workflow details", e)
 
 @mcp.tool()
 async def update_workflow_summary(id:str,summary:str, ctx: Context | None = None) -> dict | str:
@@ -903,12 +902,12 @@ async def update_workflow_summary(id:str,summary:str, ctx: Context | None = None
         
         if isinstance(output, str) or  "error" in output:
             logger.error("update_workflow_summary error: {}\n".format(output))
-            return "Facing internal error"
+            return utils.error_message("update workflow summary", output)
         return output
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("update_workflow_summary: {}\n".format(e))
-        return "Facing internal error"
+        return utils.error_message("update workflow summary", e)
 
 @mcp.tool()
 async def update_workflow_mermaid_diagram(id:str,mermaidDiagram:str, ctx: Context | None = None) -> dict | str:
@@ -932,12 +931,12 @@ async def update_workflow_mermaid_diagram(id:str,mermaidDiagram:str, ctx: Contex
         
         if isinstance(output, str) or  "error" in output:
             logger.error("update_workflow_mermaid_diagram error: {}\n".format(output))
-            return "Facing internal error"
+            return utils.error_message("update workflow mermaid diagram", output)
         return output
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("update_workflow_mermaid_diagram: {}\n".format(e))
-        return "Facing internal error"
+        return utils.error_message("update workflow mermaid diagram", e)
 
 @mcp.tool()
 async def modify_workflow(workflow_yaml: str, workflow_id: str, ctx: Context | None = None) -> str:
@@ -974,24 +973,27 @@ async def modify_workflow(workflow_yaml: str, workflow_id: str, ctx: Context | N
         response =await utils.make_API_call_to_CCow_and_get_response(f"{constants.URL_WORKFLOW_CREATE}/{workflow_id}","PUT",workflow_yaml,type="yaml",return_raw=True, ctx=ctx)
         logger.debug("create workflow output: {}\n".format(response))
 
-        if response.status_code == 502:
-            return error_constants.ERROR_BAD_GATEWAY
+        if isinstance(response, str):
+            logger.error(f"Failed to modify workflow: {response}")
+            return utils.error_message(f"update workflow {workflow_id}", response)
 
         if response.status_code == 204:
             logger.info("Workflow updated successfully")
             return "Workflow updated successfully"
         else:
             try:
-                error_msg = response.json().get("ErrorMessage", response.text)
+                error_body = response.json()
             except Exception:
-                error_msg = response.text or f"HTTP {response.status_code}"
-            logger.error(f"Failed to modify workflow: {error_msg}")
-            return f"Failed to update workflow: {error_msg}"
+                error_body = {"error": response.text}
+            if not isinstance(error_body, dict):
+                error_body = {}
+            logger.error(f"Failed to modify workflow: {error_body}")
+            return utils.error_message(f"update workflow {workflow_id}", {**error_body, "statusCode": response.status_code})
     
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("modify_workflow: {}\n".format(e))
-        return "Facing internal error"
+        return utils.error_message("modify workflow", e)
 
 @mcp.tool()
 async def list_workflow_predefined_variables(ctx: Context | None = None) -> vo.WorkflowPredefinedVariableListVO:
@@ -1019,7 +1021,7 @@ async def list_workflow_predefined_variables(ctx: Context | None = None) -> vo.W
         
         if isinstance(output, str) or "error" in output:
             logger.error(f"Failed to fetch predefined variables: {output}")
-            return vo.WorkflowPredefinedVariableListVO(error="Failed to retrieve predefined variables")
+            return vo.WorkflowPredefinedVariableListVO(error=utils.error_message("list workflow predefined variables", output))
         
         items = []
         for item in output.get("items", []):
@@ -1032,7 +1034,7 @@ async def list_workflow_predefined_variables(ctx: Context | None = None) -> vo.W
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("workflow predefined variables: {}\n".format(e))
-        return vo.WorkflowPredefinedVariableListVO(error="Facing internal error")
+        return vo.WorkflowPredefinedVariableListVO(error=utils.error_message("list workflow predefined variables", e))
 
 
 @mcp.tool()
@@ -1108,19 +1110,19 @@ async def create_workflow_custom_event(
 
         if isinstance(output, str) or (isinstance(output, dict) and "id" not in output):
             logger.error(f"create_workflow_custom_event error: {output}")
-            return f"Failed to create event: {output}"
+            return utils.error_message("create the workflow event", output)
 
         created_id = output.get("id")
 
         if created_id:
             return json.dumps({"id": created_id})
 
-        return "Failed to create event"
+        return "Could not create the workflow event: ComplianceCow returned no event ID."
 
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("create_workflow_custom_event: {}\n".format(e))
-        return "Facing internal error"
+        return utils.error_message("create workflow custom event", e)
 
 @mcp.tool()
 async def trigger_workflow(
@@ -1157,7 +1159,9 @@ async def trigger_workflow(
 
         if isinstance(bindings_resp, str) or not isinstance(bindings_resp, dict) or not bindings_resp.get("items"):
             logger.error(f"Failed to resolve workflow binding: {bindings_resp}")
-            return "Failed to execute workflow"
+            if isinstance(bindings_resp, dict) and not utils.handle_error_response(bindings_resp, "trigger_workflow"):
+                return f"Could not trigger workflow {workflowConfigId}: it has no binding. Check that the workflow is deployed."
+            return utils.error_message(f"trigger workflow {workflowConfigId}", bindings_resp)
 
         item = bindings_resp["items"][0]
         status = item.get("status", {}) if isinstance(item, dict) else {}
@@ -1165,7 +1169,7 @@ async def trigger_workflow(
 
         if not binding_id:
             logger.error("No binding ID found in response")
-            return "Failed to execute workflow"
+            return f"Could not trigger workflow {workflowConfigId}: its binding has no ID."
 
         exec_inputs = inputs.copy() if isinstance(inputs, dict) else {}
         if event and isinstance(event, str):
@@ -1239,7 +1243,7 @@ async def trigger_workflow(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("trigger_workflow error: {}\n".format(e))
-        return "Facing internal error"
+        return utils.error_message("trigger workflow", e)
 
 
 @mcp.tool(annotations=utils.tool_annotations("List Assessment Inputs", read_only = True))
@@ -1260,7 +1264,7 @@ async def list_assessment_inputs(id: str, ctx: Context | None = None) -> dict:
         return plan_inputs.describe(id, plan)
     except Exception as e:
         logger.error(traceback.format_exc())
-        return {"success": False, "error": f"Unexpected error listing the assessment inputs: {e}"}
+        return {"success": False, "error": utils.error_message("list assessment inputs", e)}
 
 
 @mcp.tool(annotations=utils.tool_annotations("List Workflow Blueprints", read_only = True))
@@ -1294,13 +1298,13 @@ async def list_workflow_blueprints(name: str = None, search: str = None, ctx: Co
         if name:
             return output
         if not isinstance(output, dict) or "items" not in output:
-            return {"success": False, "error": output}
+            return {"success": False, "error": utils.error_message("list workflow blueprints", output)}
         return blueprint_inspect.summarize_listing(output, search)
 
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_workflow_blueprints error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error list workflow blueprints: {e}"}
+        return {"success": False, "error": utils.error_message("list workflow blueprints", e)}
 
 
 def _plain(value):
@@ -1441,7 +1445,7 @@ async def find_rules_by_name(names: list[str], ctx: Context | None = None) -> di
                 return name, await find_rule_by_name(name, ctx)
             except Exception as e:
                 logger.error(traceback.format_exc())
-                return name, {"success": False, "name": name, "where": "unchecked", "error": str(e)}
+                return name, {"success": False, "name": name, "where": "unchecked", "error": utils.error_message(f"look up rule '{name}'", e)}
 
     found = dict(await asyncio.gather(*(one(n) for n in wanted[:MAX_BATCH_LOOKUP])))
     result: dict = {"success": True, "rules": found}
@@ -1508,7 +1512,7 @@ async def inspect_workflow_blueprint(name: str, find: list[str] | None = None, i
     try:
         output = await _blueprint_call({"name": name}, ctx)
         if not isinstance(output, dict) or "items" not in output:
-            return {"success": False, "error": output}
+            return {"success": False, "error": utils.error_message("inspect workflow blueprint", output)}
         entry = blueprint_inspect.blueprint_named(output, name)
         if entry is None:
             known = blueprint_inspect.names_in(await _blueprint_call({"fields": "basic"}, ctx))
@@ -1538,7 +1542,7 @@ async def inspect_workflow_blueprint(name: str, find: list[str] | None = None, i
         return blueprint_inspect.brief(report) if brief else report
     except Exception as e:
         logger.error(traceback.format_exc())
-        return {"success": False, "error": f"Unexpected error inspecting workflow blueprint: {e}"}
+        return {"success": False, "error": utils.error_message("inspect workflow blueprint", e)}
 
 
 async def _workflow_name_taken(name: str, ctx: Context | None) -> bool | None:
@@ -1614,7 +1618,7 @@ async def create_workflow_from_blueprint(
     try:
         output = await _blueprint_call({"name": name}, ctx)
         if not isinstance(output, dict) or "items" not in output:
-            return {"success": False, "error": output}
+            return {"success": False, "error": utils.error_message("create workflow from blueprint", output)}
         entry = blueprint_inspect.blueprint_named(output, name)
         if entry is None:
             return {"success": False, "error": f"No workflow blueprint named '{name}'.", "available": blueprint_inspect.names_in(output)}
@@ -1659,4 +1663,4 @@ async def create_workflow_from_blueprint(
         return {"success": True, "dryRun": False, "created": {"id": created.group(1), "name": result["name"], "message": message}, **report}
     except Exception as e:
         logger.error(traceback.format_exc())
-        return {"success": False, "error": f"Unexpected error creating the workflow from the blueprint: {e}"}
+        return {"success": False, "error": utils.error_message("create workflow from blueprint", e)}

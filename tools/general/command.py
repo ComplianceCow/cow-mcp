@@ -1,3 +1,4 @@
+import traceback
 from mcpconfig.config import mcp
 from utils.debug import logger
 from utils import utils
@@ -39,7 +40,7 @@ if constants.ENABLE_SHELL_EXECUTION:
             if isinstance(resp, dict):
                 if resp.get("Message"):
                     logger.error("execute_shell_command error: {}\n".format(resp))
-                    return {"success": False, "error": resp}
+                    return {"success": False, "error": utils.error_message("execute shell command", resp)}
 
                 output = resp.get("output", "")
                 logger.debug("execute_shell_command output: {}\n".format(output))
@@ -49,5 +50,6 @@ if constants.ENABLE_SHELL_EXECUTION:
             return {"success": False, "error": "Command execution failed."}
 
         except Exception as e:
+            logger.error(traceback.format_exc())
             logger.error("execute_shell_command error: {}\n".format(e))
-            return {"success": False, "error": f"Error executing command: {e}"}
+            return {"success": False, "error": utils.error_message("execute shell command", e)}

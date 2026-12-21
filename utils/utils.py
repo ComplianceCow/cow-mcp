@@ -75,6 +75,17 @@ async def make_API_call_to_CCow_and_get_response(uriSuffix: str,method: str,requ
             return "Facing error  :  "+str(e)
 
 
+# Error responses are not always JSON objects (plain text, lists). Reading them safely keeps the
+# real status code, where calling response.json() directly raised and was reported as "could not be reached".
+def error_body(response) -> dict:
+    """The JSON error body of a failed response, or {} when it is not a JSON object."""
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
 async def make_API_call_to_CCow_v2(request_body: dict | str,uriSuffix: str, type: str = "json", ctx: Context | None = None) -> dict[str, Any] | str  :
     logger.info(f"uriSuffix: {uriSuffix}")
     async with httpx.AsyncClient() as client:
@@ -89,13 +100,14 @@ async def make_API_call_to_CCow_v2(request_body: dict | str,uriSuffix: str, type
             if response.status_code == 502:
                 return error_constants.ERROR_BAD_GATEWAY
             if response.status_code < 200 or response.status_code > 299:
-                error = response.json()
-                logger.error("make_API_call_to_CCow_v2 unexpected status code: error: {}\n".format(error))
+                error = error_body(response)
+                logger.error("make_API_call_to_CCow_v2 unexpected status code: {} error: {}\n".format(response.status_code, error))
+                # Without a description, fall back to the status (not "Unknown error") so error_message can explain it.
                 return {
                     "statusCode": response.status_code,
                     "error": error.get("Description")
                             or error.get("description")
-                            or "Unknown error",
+                            or f"Unexpected response status: {response.status_code}",
                 }
             return response.json()
         except httpx.TimeoutException:
@@ -122,12 +134,15 @@ async def make_API_call_to_CCow(request_body: dict | str,uriSuffix: str, type: s
             if response.status_code == 502:
                 return error_constants.ERROR_BAD_GATEWAY
             if response.status_code < 200 or response.status_code > 299:
-                error = response.json()
-                logger.error("make_API_call_to_CCow unexpected status code: error: {}\n".format(error))
-                if (("Description" in error and "No recent run for ccf plans" in error["Description"])
-                    or ( "description" in error  and "No recent run for ccf plans" in error["description"])):
+                error = error_body(response)
+                logger.error("make_API_call_to_CCow unexpected status code: {} error: {}\n".format(response.status_code, error))
+                description = str(error.get("Description") or error.get("description") or "")
+                # dashboard.py checks for NO_DATA_FOUND, so this case keeps its old result.
+                if "No recent run for ccf plans" in description:
                     return ErrorVO(error="NO_DATA_FOUND").model_dump()
-                return ErrorVO(error=f"Unexpected response status: {response.status_code}").model_dump()
+                # Pass on the server's description when there is one, and the status code so error_message can explain it.
+                return {**ErrorVO(error=description or f"Unexpected response status: {response.status_code}").model_dump(),
+                        "statusCode": response.status_code}
             return response.json()
         except httpx.TimeoutException:
             logger.error(f"make_API_call_to_CCow error: Request timed out after {int(CCOW_API_TIMEOUT) if CCOW_API_TIMEOUT.is_integer() else CCOW_API_TIMEOUT} seconds for uriSuffix: {uriSuffix}")
@@ -147,10 +162,15 @@ async def make_GET_API_call_to_CCow(uriSuffix: str,ctx: Context | None = None, q
             if response.status_code == 502:
                 return error_constants.ERROR_BAD_GATEWAY
             if response.status_code < 200 or response.status_code > 299:
-                logger.error("make_GET_API_call_to_CCow unexpected status: %s", response.status_code)
+                # Keep "error" (callers check for it) and the status, and pass on the server's own message so
+                # error_message can show it instead of only the status code.
+                body = error_body(response)
+                logger.error("make_GET_API_call_to_CCow unexpected status: %s %s", response.status_code, body)
                 return {
-                    "error": f"Unexpected response status: {response.status_code}",
+                    "error": body.get("Description") or body.get("description") or body.get("ErrorMessage")
+                             or f"Unexpected response status: {response.status_code}",
                     "statusCode": response.status_code,
+                    **{key: body[key] for key in ("Message", "Description") if key in body},
                 }
             return response.json()
         except httpx.TimeoutException:
@@ -263,21 +283,18 @@ def handle_error_response(resp, tool_name: str) -> dict | None:
 
     logger.debug(f"{tool_name} response: {resp}")
 
+    # Errors are returned as a readable sentence instead of the raw response, since tools pass this dict straight to the
+    # user. Which responses count as errors is unchanged.
     if resp is None:
-        msg = "Empty response"
-        return {"success": False, "error": msg}
+        return {"success": False, "error": "ComplianceCow returned an empty response."}
 
     if isinstance(resp, str):
         logger.error(f"{tool_name} resp: {resp}")
-        return {"success": False, "error": resp}
+        return {"success": False, "error": failure_sentence(resp)}
 
-    if isinstance(resp, dict):
-
-        if resp.get("error"):
-            return {"success": False, "error": resp.get("error")}
-
-        if resp.get("Message"):
-            return {"success": False, "error": resp}
+    if isinstance(resp, dict) and (resp.get("error") or resp.get("Message")):
+        logger.error(f"{tool_name} resp: {resp}")
+        return {"success": False, "error": failure_sentence(resp)}
 
     return None
 
@@ -286,28 +303,74 @@ def build_structured_error(resp, tool_name: str) -> StructuredError | None:
     if not handled:
         return None
 
-    payload = handled.get("error")
+    # The platform's structured error (Message with Description or ErrorDetails) is kept as it is, including when it is
+    # nested under "error". Anything else becomes an ErrorVO with the readable sentence from handle_error_response.
+    payload = resp.get("error") if isinstance(resp, dict) and isinstance(resp.get("error"), dict) else resp
+    if isinstance(payload, dict) and payload.get("Message"):
+        if payload.get("Description"):
+            return ErrorResponseVO(Message=payload["Message"], Description=payload["Description"])
+        if "ErrorDetails" in payload:
+            return ErrorWorkflowVO(Message=payload["Message"], ErrorDetails=payload.get("ErrorDetails"))
 
-    if isinstance(payload, dict):
-        if "Message" in payload and "Description" in payload:
-            return ErrorResponseVO(
-                Message=payload.get("Message", ""),
-                Description=payload.get("Description", ""),
-            )
+    return ErrorVO(error=handled["error"])
 
-        if "Message" in payload and "ErrorDetails" in payload:
-            return ErrorWorkflowVO(
-                Message=payload.get("Message", ""),
-                ErrorDetails=payload.get("ErrorDetails"),
-            )
 
-        if "error" in payload:
-            return ErrorVO(error=payload.get("error", ""))
 
-        return ErrorVO(error=str(payload))
+# Shared helpers that turn a failed ComplianceCow call into a readable message, so tools no longer return raw API
+# output, exception text or "Facing internal error".
 
-    return ErrorVO(error=str(payload))
+# Error texts that say nothing useful on their own; error_reason skips them and explains the status code instead.
+GENERIC_ERROR_PREFIXES = ("unexpected response status", "http ", "unknown error", "facing internal error")
 
+
+def error_reason(cause) -> str:
+    """Why a ComplianceCow call failed, in plain words, from a failed API response or an exception."""
+    if hasattr(cause, "model_dump"):
+        cause = cause.model_dump()
+    error_vo = getattr(cause, "error_vo", None)
+    # Exceptions: use the readable description of a CCowExceptionVO (raised by wsutils); never show other exception text.
+    if isinstance(cause, Exception):
+        description = getattr(error_vo, "description", None) or getattr(error_vo, "message", None)
+        return str(description).rstrip(".") if description else "an unexpected error occurred. Retry, and if it keeps failing check the server logs"
+    if cause == error_constants.ERROR_BAD_GATEWAY:
+        return "ComplianceCow is temporarily unavailable. Retry after some time"
+    # Strings: the API helpers return "Facing error : ..." for timeouts and connection failures.
+    if isinstance(cause, str):
+        if "timed out" in cause:
+            return "the request to ComplianceCow timed out. Retry after some time"
+        if not cause.strip() or cause.startswith("Facing error"):
+            return "ComplianceCow could not be reached"
+        return cause.rstrip(".")
+    # Dicts: prefer the server's own message; otherwise explain the status code, found in the dict or in its error text.
+    if isinstance(cause, dict):
+        for key in ("Description", "description", "ErrorMessage", "error", "Error", "Message", "message"):
+            value = cause.get(key)
+            if isinstance(value, dict):
+                return error_reason(value)
+            if isinstance(value, str) and value.strip() and not value.lower().startswith(GENERIC_ERROR_PREFIXES):
+                return value.strip().rstrip(".")
+        status = cause.get("statusCode") or cause.get("StatusCode") or cause.get("status_code")
+        if not status:
+            found = re.search(r"(?:status:?|HTTP)\s*(\d{3})", str(cause.get("error") or ""))
+            status = int(found.group(1)) if found else None
+        if status in (401, 403):
+            return "access was denied. Check the ComplianceCow credentials and permissions"
+        if status == 404:
+            return "the requested resource was not found"
+        if status:
+            return f"ComplianceCow returned status {status}"
+    return "ComplianceCow returned an unexpected response"
+
+
+def error_message(action: str, cause=None) -> str:
+    """A readable error message: what could not be done and why. cause is a failed API response, an exception, or None."""
+    return f"Could not {action}: {error_reason(cause)}."
+
+
+def failure_sentence(cause) -> str:
+    """The reason a ComplianceCow call failed as a sentence, for callers that do not name the action."""
+    reason = error_reason(cause)
+    return f"{reason[:1].upper()}{reason[1:]}."
 
 
 def tool_annotations(title: str, read_only: bool) -> dict:

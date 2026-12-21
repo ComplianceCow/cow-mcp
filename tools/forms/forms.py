@@ -65,18 +65,18 @@ async def get_configurations_for_forms(
         if isinstance(output, str):
             logger.error("get_configurations_for_forms error: %s", output)
             return vo.GetFormConfigurationsResponseVO(
-                error=output or "Facing internal error"
+                error=utils.error_message("get configurations for forms", output)
             )
         if isinstance(output, dict) and output.get("error"):
             return vo.GetFormConfigurationsResponseVO(
-                error=output.get("error", "Facing internal error")
+                error=utils.error_message("get configurations for forms", output)
             )
         if isinstance(output, dict) and "Message" in output:
             return vo.GetFormConfigurationsResponseVO(
-                error=output.get("Description") or output.get("Message", "Request failed")
+                error=utils.error_message("get configurations for forms", output)
             )
         if not isinstance(output, dict):
-            return vo.GetFormConfigurationsResponseVO(error="Invalid response")
+            return vo.GetFormConfigurationsResponseVO(error=utils.error_message("get configurations for forms", output))
 
         return vo.GetFormConfigurationsResponseVO(
             configurations=vo.FormConfigurationsVO(**output)
@@ -84,7 +84,7 @@ async def get_configurations_for_forms(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_configurations_for_forms error: %s", e)
-        return vo.GetFormConfigurationsResponseVO(error="Facing internal error")
+        return vo.GetFormConfigurationsResponseVO(error=utils.error_message("get configurations for forms", e))
 
 @mcp.tool()
 async def create_form(form: vo.CreateFormVO, ctx: Context | None = None) -> vo.CreateFormResponseVO:
@@ -134,13 +134,13 @@ async def create_form(form: vo.CreateFormVO, ctx: Context | None = None) -> vo.C
 
         if isinstance(output, str):
             logger.error("create_form error: %s", output)
-            return vo.CreateFormResponseVO(error=output or "Facing internal error")
+            return vo.CreateFormResponseVO(error=utils.error_message("create form", output))
         if isinstance(output, dict) and output.get("error"):
             logger.error("create_form error: %s", output)
-            return vo.CreateFormResponseVO(error=output.get("error", "Facing internal error"))
+            return vo.CreateFormResponseVO(error=utils.error_message("create form", output))
         if isinstance(output, dict) and "Message" in output:
             return vo.CreateFormResponseVO(
-                error=output.get("Description") or output.get("Message", "Request failed")
+                error=utils.error_message("create form", output)
             )
 
         created = output if isinstance(output, dict) else {}
@@ -154,7 +154,7 @@ async def create_form(form: vo.CreateFormVO, ctx: Context | None = None) -> vo.C
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("create_form error: %s", e)
-        return vo.CreateFormResponseVO(error="Facing internal error")
+        return vo.CreateFormResponseVO(error=utils.error_message("create form", e))
 
 
 @mcp.tool()
@@ -226,14 +226,14 @@ async def clone_form(
         logger.debug("clone_form output: %s", output)
 
         if isinstance(output, str):
-            return vo.CreateFormResponseVO(error=output or "Facing internal error")
+            return vo.CreateFormResponseVO(error=utils.error_message("clone form", output))
         if isinstance(output, dict) and output.get("error"):
             return vo.CreateFormResponseVO(
-                error=output.get("error", "Facing internal error")
+                error=utils.error_message("clone form", output)
             )
         if isinstance(output, dict) and "Message" in output:
             return vo.CreateFormResponseVO(
-                error=output.get("Description") or output.get("Message", "Request failed")
+                error=utils.error_message("clone form", output)
             )
 
         created = output if isinstance(output, dict) else {}
@@ -246,7 +246,7 @@ async def clone_form(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("clone_form error: %s", e)
-        return vo.CreateFormResponseVO(error="Facing internal error")
+        return vo.CreateFormResponseVO(error=utils.error_message("clone form", e))
 
 
 @mcp.tool()
@@ -359,7 +359,7 @@ async def update_form_configuration(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("update_form_configuration error: %s", e)
-        return vo.UpdateFormConfigurationResponseVO(error="Facing internal error")
+        return vo.UpdateFormConfigurationResponseVO(error=utils.error_message("update form configuration", e))
 
 
 @mcp.tool()
@@ -391,7 +391,7 @@ async def list_form_categories(ctx: Context | None = None) -> vo.FormCategoryLis
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_form_categories error: %s", e)
-        return vo.FormCategoryListVO(error="Facing internal error")
+        return vo.FormCategoryListVO(error=utils.error_message("list form categories", e))
 
 
 @mcp.tool()
@@ -426,7 +426,7 @@ async def fetch_form_category(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_form_category error: %s", e)
-        return vo.FormCategoryMembersVO(category=category, error="Facing internal error")
+        return vo.FormCategoryMembersVO(category=category, error=utils.error_message("fetch form category", e))
 
 
 @mcp.tool()
@@ -517,7 +517,7 @@ async def set_form_category(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("set_form_category error: %s", e)
-        return vo.SetFormCategoryResponseVO(error="Facing internal error")
+        return vo.SetFormCategoryResponseVO(error=utils.error_message("set form category", e))
 
 
 @mcp.tool()
@@ -540,10 +540,10 @@ async def list_dynamic_options(ctx: Context | None = None) -> vo.DynamicOptionLi
 
         if isinstance(output, str) or (isinstance(output, dict) and "error" in output):
             logger.error("list_dynamic_options error: %s", output)
-            return vo.DynamicOptionListVO(error="Facing internal error")
+            return vo.DynamicOptionListVO(error=utils.error_message("list dynamic options", output))
         if isinstance(output, dict) and "Message" in output:
             return vo.DynamicOptionListVO(
-                error=output.get("Description") or output.get("Message", "Request failed")
+                error=utils.error_message("list dynamic options", output)
             )
 
         items_raw = output.get("items") if isinstance(output, dict) else []
@@ -569,7 +569,7 @@ async def list_dynamic_options(ctx: Context | None = None) -> vo.DynamicOptionLi
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_dynamic_options error: %s", e)
-        return vo.DynamicOptionListVO(error="Facing internal error")
+        return vo.DynamicOptionListVO(error=utils.error_message("list dynamic options", e))
 
 
 @mcp.tool()
@@ -596,18 +596,18 @@ async def fetch_dynamic_option(
 
         if isinstance(output, str):
             logger.error("fetch_dynamic_option error: %s", output)
-            return vo.DynamicOptionDetailResponseVO(error=output or "Facing internal error")
+            return vo.DynamicOptionDetailResponseVO(error=utils.error_message("fetch dynamic option", output))
         if isinstance(output, dict) and output.get("error"):
             return vo.DynamicOptionDetailResponseVO(
-                error=output.get("error", "Facing internal error")
+                error=utils.error_message("fetch dynamic option", output)
             )
         if isinstance(output, dict) and "Message" in output:
             return vo.DynamicOptionDetailResponseVO(
-                error=output.get("Description") or output.get("Message", "Request failed")
+                error=utils.error_message("fetch dynamic option", output)
             )
 
         if not isinstance(output, dict):
-            return vo.DynamicOptionDetailResponseVO(error="Invalid response")
+            return vo.DynamicOptionDetailResponseVO(error=utils.error_message("fetch dynamic option", output))
 
         status = output.get("status")
         if not is_dynamic_option_active(status):
@@ -636,7 +636,7 @@ async def fetch_dynamic_option(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_dynamic_option error: %s", e)
-        return vo.DynamicOptionDetailResponseVO(error="Facing internal error")
+        return vo.DynamicOptionDetailResponseVO(error=utils.error_message("fetch dynamic option", e))
 
 
 @mcp.tool()
@@ -660,12 +660,12 @@ async def list_forms_assigned_to_me(ctx: Context | None = None) -> vo.AssignedFo
 
         if isinstance(output, str):
             logger.error("list_forms_assigned_to_me error: %s", output)
-            return vo.AssignedFormListVO(error=output or "Facing internal error")
+            return vo.AssignedFormListVO(error=utils.error_message("list the forms assigned to you", output))
         if isinstance(output, dict) and output.get("error"):
-            return vo.AssignedFormListVO(error=output.get("error", "Facing internal error"))
+            return vo.AssignedFormListVO(error=utils.error_message("list the forms assigned to you", output))
         if isinstance(output, dict) and "Message" in output:
             return vo.AssignedFormListVO(
-                error=output.get("Description") or output.get("Message", "Request failed")
+                error=utils.error_message("list the forms assigned to you", output)
             )
 
         items_raw = output.get("items") if isinstance(output, dict) else []
@@ -695,7 +695,7 @@ async def list_forms_assigned_to_me(ctx: Context | None = None) -> vo.AssignedFo
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_forms_assigned_to_me error: %s", e)
-        return vo.AssignedFormListVO(error="Facing internal error")
+        return vo.AssignedFormListVO(error=utils.error_message("list the forms assigned to you", e))
 
 
 @mcp.tool()
@@ -725,18 +725,18 @@ async def fetch_complete_form(
 
         if isinstance(output, str):
             logger.error("fetch_complete_form error: %s", output)
-            return vo.FormDetailResponseVO(error=output or "Facing internal error")
+            return vo.FormDetailResponseVO(error=utils.error_message("fetch complete form", output))
         if isinstance(output, dict) and output.get("error"):
             return vo.FormDetailResponseVO(
-                error=output.get("error", "Facing internal error")
+                error=utils.error_message("fetch complete form", output)
             )
         if isinstance(output, dict) and "Message" in output:
             return vo.FormDetailResponseVO(
-                error=output.get("Description") or output.get("Message", "Request failed")
+                error=utils.error_message("fetch complete form", output)
             )
 
         if not isinstance(output, dict):
-            return vo.FormDetailResponseVO(error="Invalid response")
+            return vo.FormDetailResponseVO(error=utils.error_message("fetch complete form", output))
 
         elements_raw = output.get("elements") or []
         elements_list: list[vo.FormElementVO] = []
@@ -766,7 +766,7 @@ async def fetch_complete_form(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_complete_form error: %s", e)
-        return vo.FormDetailResponseVO(error="Facing internal error")
+        return vo.FormDetailResponseVO(error=utils.error_message("fetch complete form", e))
 
 
 @mcp.tool()
@@ -797,18 +797,18 @@ async def check_form_progress(
 
         if isinstance(output, str):
             logger.error("check_form_progress error: %s", output)
-            return vo.FormProgressResponseVO(error=output or "Facing internal error")
+            return vo.FormProgressResponseVO(error=utils.error_message("check form progress", output))
         if isinstance(output, dict) and output.get("error"):
             return vo.FormProgressResponseVO(
-                error=output.get("error", "Facing internal error")
+                error=utils.error_message("check form progress", output)
             )
         if isinstance(output, dict) and "Message" in output:
             return vo.FormProgressResponseVO(
-                error=output.get("Description") or output.get("Message", "Request failed")
+                error=utils.error_message("check form progress", output)
             )
 
         if not isinstance(output, dict):
-            return vo.FormProgressResponseVO(error="Invalid response")
+            return vo.FormProgressResponseVO(error=utils.error_message("check form progress", output))
 
         progress = vo.FormProgressVO(
             items=output.get("items"),
@@ -822,7 +822,7 @@ async def check_form_progress(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("check_form_progress error: %s", e)
-        return vo.FormProgressResponseVO(error="Facing internal error")
+        return vo.FormProgressResponseVO(error=utils.error_message("check form progress", e))
 
 
 @mcp.tool()
@@ -862,19 +862,19 @@ async def create_form_response(
         if isinstance(output, str):
             logger.error("create_form_response error: %s", output)
             return vo.CreateFormResponseResponseVO(
-                error=output or "Facing internal error"
+                error=utils.error_message("create form response", output)
             )
         if isinstance(output, dict) and output.get("error"):
             return vo.CreateFormResponseResponseVO(
-                error=output.get("error", "Facing internal error")
+                error=utils.error_message("create form response", output)
             )
         if isinstance(output, dict) and "Message" in output:
             return vo.CreateFormResponseResponseVO(
-                error=output.get("Description") or output.get("Message", "Request failed")
+                error=utils.error_message("create form response", output)
             )
 
         if not isinstance(output, dict):
-            return vo.CreateFormResponseResponseVO(error="Invalid response")
+            return vo.CreateFormResponseResponseVO(error=utils.error_message("create form response", output))
 
         form_response = vo.CreateFormResponseResultVO(
             id=output.get("_id", ""),
@@ -883,7 +883,7 @@ async def create_form_response(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("create_form_response error: %s", e)
-        return vo.CreateFormResponseResponseVO(error="Facing internal error")
+        return vo.CreateFormResponseResponseVO(error=utils.error_message("create form response", e))
 
 
 @mcp.tool()
@@ -906,18 +906,18 @@ async def get_current_user(ctx: Context | None = None) -> vo.CurrentUserResponse
 
         if isinstance(output, str):
             logger.error("get_current_user error: %s", output)
-            return vo.CurrentUserResponseVO(error=output or "Facing internal error")
+            return vo.CurrentUserResponseVO(error=utils.error_message("get current user", output))
         if isinstance(output, dict) and output.get("error"):
             return vo.CurrentUserResponseVO(
-                error=output.get("error", "Facing internal error")
+                error=utils.error_message("get current user", output)
             )
         if isinstance(output, dict) and "Message" in output:
             return vo.CurrentUserResponseVO(
-                error=output.get("Description") or output.get("Message", "Request failed")
+                error=utils.error_message("get current user", output)
             )
 
         if not isinstance(output, dict):
-            return vo.CurrentUserResponseVO(error="Invalid response")
+            return vo.CurrentUserResponseVO(error=utils.error_message("get current user", output))
 
         user = vo.CurrentUserVO(
             ID=output.get("ID", ""),
@@ -928,7 +928,7 @@ async def get_current_user(ctx: Context | None = None) -> vo.CurrentUserResponse
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_current_user error: %s", e)
-        return vo.CurrentUserResponseVO(error="Facing internal error")
+        return vo.CurrentUserResponseVO(error=utils.error_message("get current user", e))
 
 
 @mcp.tool()
@@ -977,14 +977,14 @@ async def save_form_responses(
 
         if isinstance(output, str):
             logger.error("save_form_responses error: %s", output)
-            return vo.SaveFormResponsesResponseVO(error=output or "Facing internal error")
+            return vo.SaveFormResponsesResponseVO(error=utils.error_message("save form responses", output))
         if isinstance(output, dict) and output.get("error"):
             return vo.SaveFormResponsesResponseVO(
-                error=output.get("error", "Facing internal error")
+                error=utils.error_message("save form responses", output)
             )
         if isinstance(output, dict) and "Message" in output:
             return vo.SaveFormResponsesResponseVO(
-                error=output.get("Description") or output.get("Message", "Request failed")
+                error=utils.error_message("save form responses", output)
             )
 
         # 204 No Content returns {} from utils
@@ -992,7 +992,7 @@ async def save_form_responses(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("save_form_responses error: %s", e)
-        return vo.SaveFormResponsesResponseVO(error="Facing internal error")
+        return vo.SaveFormResponsesResponseVO(error=utils.error_message("save form responses", e))
 
 
 @mcp.tool()
@@ -1036,22 +1036,22 @@ async def submit_user_form(
         if isinstance(output, str):
             logger.error("submit_user_form error: %s", output)
             return vo.SubmitUserFormResponseVO(
-                error=output or "Facing internal error"
+                error=utils.error_message("submit user form", output)
             )
         if isinstance(output, dict) and output.get("error"):
             return vo.SubmitUserFormResponseVO(
-                error=output.get("error", "Facing internal error")
+                error=utils.error_message("submit user form", output)
             )
         if isinstance(output, dict) and "Message" in output:
             return vo.SubmitUserFormResponseVO(
-                error=output.get("Description") or output.get("Message", "Request failed")
+                error=utils.error_message("submit user form", output)
             )
 
         return vo.SubmitUserFormResponseVO(success=True)
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("submit_user_form error: %s", e)
-        return vo.SubmitUserFormResponseVO(error="Facing internal error")
+        return vo.SubmitUserFormResponseVO(error=utils.error_message("submit user form", e))
 
 
 @mcp.tool()
@@ -1079,15 +1079,15 @@ async def list_user_blocks(
 
         if isinstance(output, str):
             logger.error("list_user_blocks error: %s", output)
-            return output or "Facing internal error"
+            return utils.error_message("list user blocks", output)
 
         if not isinstance(output, dict):
-            return "Invalid response"
+            return utils.error_message("list user blocks", output)
 
         if output.get("error"):
-            return output.get("error", "Facing internal error")
+            return utils.error_message("list user blocks", output)
         if "Message" in output:
-            return output.get("Description") or output.get("Message", "Request failed")
+            return utils.error_message("list user blocks", output)
 
         items_raw = output.get("items", [])
         if not isinstance(items_raw, list):
@@ -1123,7 +1123,7 @@ async def list_user_blocks(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_user_blocks error: %s", e)
-        return "Facing internal error"
+        return utils.error_message("list user blocks", e)
 
 
 @mcp.tool()
@@ -1157,15 +1157,15 @@ async def search_users_by_email_ids(
 
         if isinstance(output, str):
             logger.error("search_users_by_email_ids error: %s", output)
-            return output or "Facing internal error"
+            return utils.error_message("search users by email IDs", output)
 
         if not isinstance(output, dict):
-            return "Invalid response"
+            return utils.error_message("search users by email IDs", output)
 
         if output.get("error"):
-            return output.get("error", "Facing internal error")
+            return utils.error_message("search users by email IDs", output)
         if "Message" in output:
-            return output.get("Description") or output.get("Message", "Request failed")
+            return utils.error_message("search users by email IDs", output)
 
         items_raw = output.get("items", [])
         if not isinstance(items_raw, list):
@@ -1188,7 +1188,7 @@ async def search_users_by_email_ids(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("search_users_by_email_ids error: %s", e)
-        return "Facing internal error"
+        return utils.error_message("search users by email IDs", e)
 
 
 @mcp.tool()
@@ -1221,22 +1221,22 @@ async def validate_user_ids(
         logger.debug("validate_user_ids output: %s", output)
 
         if isinstance(output, str):
-            return vo.ValidateUserIdentifiersResponseVO(error=output or "Facing internal error")
+            return vo.ValidateUserIdentifiersResponseVO(error=utils.error_message("validate user IDs", output))
 
         if not isinstance(output, dict):
-            return vo.ValidateUserIdentifiersResponseVO(error="Invalid response")
+            return vo.ValidateUserIdentifiersResponseVO(error=utils.error_message("validate user IDs", output))
 
         if output.get("error"):
             return vo.ValidateUserIdentifiersResponseVO(
                 validUserIds=output.get("validUserIds", []),
                 inValidUserIdentifiers=output.get("inValidUserIdentifiers", []),
                 errorMsg=output.get("errorMsg", ""),
-                error=output.get("error", "Facing internal error"),
+                error=utils.error_message("validate user IDs", output),
             )
 
         if "Message" in output:
             return vo.ValidateUserIdentifiersResponseVO(
-                error=output.get("Description") or output.get("Message", "Request failed"),
+                error=utils.error_message("validate user IDs", output),
                 validUserIds=output.get("validUserIds", []),
                 inValidUserIdentifiers=output.get("inValidUserIdentifiers", []),
                 errorMsg=output.get("errorMsg", ""),
@@ -1259,7 +1259,7 @@ async def validate_user_ids(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("validate_user_ids error: %s", e)
-        return vo.ValidateUserIdentifiersResponseVO(error="Facing internal error")
+        return vo.ValidateUserIdentifiersResponseVO(error=utils.error_message("validate user IDs", e))
 
 
 @mcp.tool()
@@ -1298,10 +1298,10 @@ async def assign_form(
         normalized = normalize_assign_form_inputs(user_ids, due_date, purpose)
         cleaned_user_ids, due_date_clean, purpose_clean = normalized
         if cleaned_user_ids is None:
-            return vo.AssignFormResponseVO(error=purpose_clean or "Facing internal error")
+            return vo.AssignFormResponseVO(error=purpose_clean or "user_ids and due_date are required.")
         elements_raw = await fetch_form_elements_for_assignment(form_id, ctx=ctx)
         if isinstance(elements_raw, str):
-            return vo.AssignFormResponseVO(error=elements_raw or "Facing internal error")
+            return vo.AssignFormResponseVO(error=utils.error_message(f"read the elements of form {form_id}", elements_raw))
 
         element_ids = collect_assignable_element_ids(elements_raw)
 
@@ -1352,6 +1352,6 @@ async def assign_form(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("assign_form error: %s", e)
-        return vo.AssignFormResponseVO(error="Facing internal error")
+        return vo.AssignFormResponseVO(error=utils.error_message("assign form", e))
 
 

@@ -44,12 +44,11 @@ def fetch_action_rule_summary( ctx: Context | None = None) -> list[vo.Simplified
     try:
         rule_response = rule.fetch_action_rules_api(include_read_me=True, ctx=ctx)
         if not rule_response:
-            return {"error": "No action rules found that match the specified criteria."}
+            return {"error": "No action rules were found."}
         return rule_response
     except Exception as e:
-        return {
-            "error": f"An error occurred while retrieving action rule summary: {str(e)}"
-        }
+        logger.error(traceback.format_exc())
+        return {"error": utils.error_message("retrieve the action rule summary", e)}
 
 @mcp.tool(annotations=utils.tool_annotations("List Action Specs", read_only=True))
 async def list_action_specs(name: str = None, ctx: Context | None = None) -> actionvo.ActionSpecListVO:
@@ -77,7 +76,7 @@ async def list_action_specs(name: str = None, ctx: Context | None = None) -> act
         error = utils.build_structured_error(output, "list_action_specs")
         if error:
             logger.error("list_action_specs error: {}\n".format(output))
-            return actionvo.ActionSpecListVO(error=str(error))
+            return actionvo.ActionSpecListVO(error=utils.error_message("list action specs", output))
 
         items: list[actionvo.ActionSpecVO] = []
         if isinstance(output, dict) and "items" in output:
@@ -92,7 +91,7 @@ async def list_action_specs(name: str = None, ctx: Context | None = None) -> act
         logger.error(traceback.format_exc())
         logger.error("list_action_specs error: {}\n".format(e))
         return actionvo.ActionSpecListVO(
-            error=f"Unexpected error listing action specs: {e}"
+            error=utils.error_message("list action specs", e)
         )
 
 @mcp.tool(annotations=utils.tool_annotations("List Action Deployments", read_only=True))
@@ -124,7 +123,7 @@ async def list_action_deployment(
         error = utils.build_structured_error(output, "list_action_deployments")
         if error:
             logger.error("list_action_deployments error: {}\n".format(output))
-            return actionvo.ActionDeploymentListVO(error=str(error))
+            return actionvo.ActionDeploymentListVO(error=utils.error_message("list action deployments", output))
 
         items: list[actionvo.ActionDeploymentVO] = []
         if isinstance(output, dict) and "items" in output:
@@ -136,7 +135,7 @@ async def list_action_deployment(
         logger.error(traceback.format_exc())
         logger.error("list_action_deployments error: {}\n".format(e))
         return actionvo.ActionDeploymentListVO(
-            error=f"Unexpected error listing action deployments: {e}"
+            error=utils.error_message("list action deployments", e)
         )
 
 @mcp.tool(annotations=utils.tool_annotations("List Action Bindings", read_only=True))
@@ -169,7 +168,7 @@ async def list_action_bindings(
         error = utils.build_structured_error(output, "list_action_bindings")
         if error:
             logger.error("list_action_bindings error: {}\n".format(output))
-            return actionvo.ActionBindingListVO(error=str(error))
+            return actionvo.ActionBindingListVO(error=utils.error_message("list action bindings", output))
 
         items: list[actionvo.ActionBindingVO] = []
         if isinstance(output, dict) and "items" in output:
@@ -181,7 +180,7 @@ async def list_action_bindings(
         logger.error(traceback.format_exc())
         logger.error("list_action_bindings error: {}\n".format(e))
         return actionvo.ActionBindingListVO(
-            error=f"Unexpected error listing action bindings: {e}"
+            error=utils.error_message("list action bindings", e)
         )
 
 @mcp.tool(annotations=utils.tool_annotations("List Action Loopbacks", read_only=True))
@@ -213,7 +212,7 @@ async def list_action_loopbacks(
         error = utils.build_structured_error(output, "list_action_loopbacks")
         if error:
             logger.error("list_action_loopbacks error: {}\n".format(output))
-            return actionvo.ActionLoopbackListVO(error=str(error))
+            return actionvo.ActionLoopbackListVO(error=utils.error_message("list action loopbacks", output))
 
         items: list[actionvo.ActionLoopbackVO] = []
         if isinstance(output, dict):
@@ -229,7 +228,7 @@ async def list_action_loopbacks(
         logger.error(traceback.format_exc())
         logger.error("list_action_loopbacks error: {}\n".format(e))
         return actionvo.ActionLoopbackListVO(
-            error=f"Unexpected error listing action loopbacks: {e}"
+            error=utils.error_message("list action loopbacks", e)
         )
 
 @mcp.tool(annotations=utils.tool_annotations("Create Action Spec", read_only=False))
@@ -285,7 +284,7 @@ async def create_action_spec(
         error = utils.build_structured_error(output, "create_action_spec")
         if error:
             logger.error("create_action_spec error: {}\n".format(output))
-            return actionvo.ActionCreateResponseVO(success=False, error=str(error))
+            return actionvo.ActionCreateResponseVO(success=False, error=utils.error_message("create the action spec", output))
 
         spec_id = ""
         spec_info = None
@@ -304,7 +303,7 @@ async def create_action_spec(
         logger.error(traceback.format_exc())
         logger.error("create_action_spec error: {}\n".format(e))
         return actionvo.ActionCreateResponseVO(
-            success=False, error=f"Unexpected error creating action spec: {e}"
+            success=False, error=utils.error_message("create the action spec", e)
         )
 
 @mcp.tool(annotations=utils.tool_annotations("Create Action Deployment", read_only=False))
@@ -351,7 +350,7 @@ async def create_action_deployment(
         error = utils.build_structured_error(output, "create_action_deployment")
         if error:
             logger.error("create_action_deployment error: {}\n".format(output))
-            return actionvo.ActionCreateResponseVO(success=False, error=str(error))
+            return actionvo.ActionCreateResponseVO(success=False, error=utils.error_message("create the action deployment", output))
 
         dep_id = ""
         spec_info = None
@@ -369,7 +368,7 @@ async def create_action_deployment(
         logger.error(traceback.format_exc())
         logger.error("create_action_deployment error: {}\n".format(e))
         return actionvo.ActionCreateResponseVO(
-            success=False, error=f"Unexpected error creating action deployment: {e}"
+            success=False, error=utils.error_message("create the action deployment", e)
         )
 
 @mcp.tool(annotations=utils.tool_annotations("Create Action Binding", read_only=False))
@@ -416,7 +415,7 @@ async def create_action_binding(
         error = utils.build_structured_error(output, "create_action_binding")
         if error:
             logger.error("create_action_binding error: {}\n".format(output))
-            return actionvo.ActionCreateResponseVO(success=False, error=str(error))
+            return actionvo.ActionCreateResponseVO(success=False, error=utils.error_message("create the action binding", output))
 
         binding_id = ""
         spec_info = None
@@ -434,7 +433,7 @@ async def create_action_binding(
         logger.error(traceback.format_exc())
         logger.error("create_action_binding error: {}\n".format(e))
         return actionvo.ActionCreateResponseVO(
-            success=False, error=f"Unexpected error creating action binding: {e}"
+            success=False, error=utils.error_message("create the action binding", e)
         )
 
 @mcp.tool(annotations=utils.tool_annotations("Create Action Loopback", read_only=False))
@@ -484,7 +483,7 @@ async def create_action_loopback(
         error = utils.build_structured_error(output, "create_action_loopback")
         if error:
             logger.error("create_action_loopback error: {}\n".format(output))
-            return actionvo.ActionCreateResponseVO(success=False, error=str(error))
+            return actionvo.ActionCreateResponseVO(success=False, error=utils.error_message("create the action loopback", output))
 
         lb_id = ""
         spec_info = None
@@ -502,7 +501,7 @@ async def create_action_loopback(
         logger.error(traceback.format_exc())
         logger.error("create_action_loopback error: {}\n".format(e))
         return actionvo.ActionCreateResponseVO(
-            success=False, error=f"Unexpected error creating action loopback: {e}"
+            success=False, error=utils.error_message("create the action loopback", e)
         )
 
 @mcp.tool(annotations=utils.tool_annotations("Update Action Spec", read_only=False))
@@ -558,7 +557,7 @@ async def update_action_spec(
         error = utils.build_structured_error(output, "update_action_spec")
         if error:
             logger.error("update_action_spec error: {}\n".format(output))
-            return actionvo.ActionCreateResponseVO(success=False, error=str(error))
+            return actionvo.ActionCreateResponseVO(success=False, error=utils.error_message("update the action spec", output))
 
         spec_id = ""
         spec_info = None
@@ -587,7 +586,7 @@ async def update_action_spec(
         logger.error(traceback.format_exc())
         logger.error("update_action_spec error: {}\n".format(e))
         return actionvo.ActionCreateResponseVO(
-            success=False, error=f"Unexpected error updating action spec: {e}"
+            success=False, error=utils.error_message("update the action spec", e)
         )
 
 @mcp.tool(annotations=utils.tool_annotations("Update Action Deployment", read_only=False))
@@ -640,7 +639,7 @@ async def update_action_deployment(
         error = utils.build_structured_error(output, "update_action_deployment")
         if error:
             logger.error("update_action_deployment error: {}\n".format(output))
-            return actionvo.ActionCreateResponseVO(success=False, error=str(error))
+            return actionvo.ActionCreateResponseVO(success=False, error=utils.error_message("update the action deployment", output))
 
         dep_id = ""
         spec_info = None
@@ -668,7 +667,7 @@ async def update_action_deployment(
         logger.error(traceback.format_exc())
         logger.error("update_action_deployment error: {}\n".format(e))
         return actionvo.ActionCreateResponseVO(
-            success=False, error=f"Unexpected error updating action deployment: {e}"
+            success=False, error=utils.error_message("update the action deployment", e)
         )
 
 @mcp.tool(annotations=utils.tool_annotations("Update Action Binding", read_only=False))
@@ -721,7 +720,7 @@ async def update_action_binding(
         error = utils.build_structured_error(output, "update_action_binding")
         if error:
             logger.error("update_action_binding error: {}\n".format(output))
-            return actionvo.ActionCreateResponseVO(success=False, error=str(error))
+            return actionvo.ActionCreateResponseVO(success=False, error=utils.error_message("update the action binding", output))
 
         binding_id = ""
         spec_info = None
@@ -749,7 +748,7 @@ async def update_action_binding(
         logger.error(traceback.format_exc())
         logger.error("update_action_binding error: {}\n".format(e))
         return actionvo.ActionCreateResponseVO(
-            success=False, error=f"Unexpected error updating action binding: {e}"
+            success=False, error=utils.error_message("update the action binding", e)
         )
 
 @mcp.tool(annotations=utils.tool_annotations("Update Action Loopback", read_only=False))
@@ -805,7 +804,7 @@ async def update_action_loopback(
         error = utils.build_structured_error(output, "update_action_loopback")
         if error:
             logger.error("update_action_loopback error: {}\n".format(output))
-            return actionvo.ActionCreateResponseVO(success=False, error=str(error))
+            return actionvo.ActionCreateResponseVO(success=False, error=utils.error_message("update the action loopback", output))
 
         lb_id = ""
         spec_info = None
@@ -833,7 +832,7 @@ async def update_action_loopback(
         logger.error(traceback.format_exc())
         logger.error("update_action_loopback error: {}\n".format(e))
         return actionvo.ActionCreateResponseVO(
-            success=False, error=f"Unexpected error updating action loopback: {e}"
+            success=False, error=utils.error_message("update the action loopback", e)
         )
 
 @mcp.tool(annotations=utils.tool_annotations("Fetch Action Content by Hash", read_only=True))
@@ -872,17 +871,21 @@ async def fetch_action_content_by_hash(
         error = utils.build_structured_error(output, "fetch_action_content_by_hash")
         if error:
             logger.error("fetch_action_content_by_hash error: {}\n".format(output))
-            return actionvo.ActionFileContentVO(success=False, error=str(error))
+            return actionvo.ActionFileContentVO(success=False, filePathHash=hash_val, error=utils.error_message(f"fetch the action content for file hash {hash_val}", output))
 
         if isinstance(output, dict) and "FileContent" in output:
             file_content_b64 = output.get("FileContent", "")
             decoded_bytes = base64.b64decode(file_content_b64)
             yaml_str = decoded_bytes.decode("utf-8")
-            content_dict = None
             try:
                 content_dict = yaml.safe_load(yaml_str)
             except Exception as ye:
                 logger.error(f"Failed to parse YAML string: {ye}")
+                return actionvo.ActionFileContentVO(
+                    success=False,
+                    filePathHash=hash_val,
+                    error=f"Could not read the action content for file hash {hash_val}: the file is not valid YAML.",
+                )
 
             return actionvo.ActionFileContentVO(
                 success=True,
@@ -892,7 +895,7 @@ async def fetch_action_content_by_hash(
             return actionvo.ActionFileContentVO(
                 success=False,
                 filePathHash=hash_val,
-                error="Response does not contain FileContent.",
+                error=f"Could not fetch the action content for file hash {hash_val}: ComplianceCow returned no file content.",
             )
     except Exception as e:
         logger.error(traceback.format_exc())
@@ -900,7 +903,7 @@ async def fetch_action_content_by_hash(
         return actionvo.ActionFileContentVO(
             success=False,
             filePathHash=filePathHash,
-            error=f"Unexpected error fetching action content by hash: {e}",
+            error=utils.error_message("fetch the action content", e),
         )
 
 @mcp.tool()
@@ -925,7 +928,7 @@ async def fetch_assessment_leaf_control_evidence(id: str, ctx: Context | None = 
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_assessment_leaf_control_evidence error: {}\n".format(output))
-            return {"success": False, "error": output}
+            return {"success": False, "error": utils.error_message(f"fetch evidence for control {id}", output)}
 
         evidences = output.get("evidences", [])
 
@@ -945,8 +948,9 @@ async def fetch_assessment_leaf_control_evidence(id: str, ctx: Context | None = 
         return {"success": True, "evidences": control_evidences}
 
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_assessment_run_leaf_control_evidence error: {}\n".format(e))
-        return vo.ControlEvidenceListVO(error="Facing internal error")
+        return {"success": False, "error": utils.error_message(f"fetch evidence for control {id}", e)}
 
 @mcp.tool()
 async def get_sample_evidence_records_in_control(control_id: str, evidence_name: str, ctx: Context | None = None) -> dict[str, Any]:
@@ -966,16 +970,16 @@ async def get_sample_evidence_records_in_control(control_id: str, evidence_name:
 
         if isinstance(output_ctrl, str) or "error" in output_ctrl or not isinstance(output_ctrl, dict):
             logger.error("get_sample_evidence_records error fetching plan instance control: {}\n".format(output_ctrl))
-            return {"error": "Facing internal error"}
+            return {"error": utils.error_message(f"fetch control {control_id}", output_ctrl)}
 
         items = output_ctrl.get("items", [])
         if not items or not isinstance(items, list):
-            return {"error": "No data available to display"}
+            return {"error": f"Control {control_id} was not found."}
 
         first_item = items[0]
         evidences = first_item.get("evidences", [])
         if not isinstance(evidences, list):
-            return {"error": "No data available to display"}
+            return {"error": f"Control {control_id} has no evidence."}
 
         target_evidence_id = None
         for ev in evidences:
@@ -984,7 +988,7 @@ async def get_sample_evidence_records_in_control(control_id: str, evidence_name:
                 break
 
         if not target_evidence_id:
-            return {"error": "No matching evidence found"}
+            return {"error": f"Control {control_id} has no evidence named '{evidence_name}'."}
 
         data_payload = {
             "evidenceID": target_evidence_id,
@@ -1001,13 +1005,13 @@ async def get_sample_evidence_records_in_control(control_id: str, evidence_name:
 
         if isinstance(output, str) or (isinstance(output, dict) and "error" in output):
             logger.error("get_sample_evidence_records fetch_evidence_records error: {}\n".format(output))
-            return {"error": "Facing internal error"}
+            return {"error": utils.error_message(f"fetch records of evidence '{evidence_name}'", output)}
 
         if isinstance(output, dict) and output.get("Message") == "CANNOT_FIND_THE_FILE":
-            return {"error": "No data available to display"}
+            return {"error": f"Evidence '{evidence_name}' has no data file yet. Run the assessment to produce it."}
 
         if not isinstance(output, dict) or "fileBytes" not in output:
-            return {"error": "No data available to display"}
+            return {"error": f"Evidence '{evidence_name}' has no records to display."}
 
         decoded_bytes = base64.b64decode(output["fileBytes"])
         decoded_string = decoded_bytes.decode('utf-8')
@@ -1028,8 +1032,9 @@ async def get_sample_evidence_records_in_control(control_id: str, evidence_name:
         return {"items": sample_items}
 
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("get_sample_evidence_records exception: {}\n".format(e))
-        return {"error": "Facing internal error"}
+        return {"error": utils.error_message(f"fetch sample records of evidence '{evidence_name}'", e)}
 
 
 # Assessment Run tools
@@ -1088,7 +1093,7 @@ async def run_assessment(
         error = utils.handle_error_response(output, "run_assessment")
         if error:
             logger.error("run_assessment error: {}\n".format(error))
-            return error
+            return {"success": False, "error": utils.error_message(f"start a run of assessment {assessment_id}", output)}
 
         return {
             "success": True,
@@ -1102,7 +1107,7 @@ async def run_assessment(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("run_assessment error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message(f"start a run of assessment {assessment_id}", e)}
 
 @mcp.tool()
 async def get_all_recent_assessment_runs(
@@ -1143,7 +1148,7 @@ async def get_all_recent_assessment_runs(
         error = utils.handle_error_response(output, "get_all_recent_run_details")
         if error:
             logger.error("get_all_recent_run_details error: {}\n".format(error))
-            return error
+            return {"success": False, "error": utils.error_message(f"fetch recent runs of assessment {assessment_id}", output)}
 
         items = output.get("items", []) if isinstance(output, dict) else []
         if not isinstance(items, list):
@@ -1166,7 +1171,7 @@ async def get_all_recent_assessment_runs(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_all_recent_run_details error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message(f"fetch recent runs of assessment {assessmentId}", e)}
 
 @mcp.tool()
 async def get_assessment_run_details(
@@ -1206,7 +1211,11 @@ async def get_assessment_run_details(
             )
         )
 
-        run_status = output.get("status") if isinstance(output, dict) else None
+        if utils.handle_error_response(output, "get_assessment_run_details") or not isinstance(output, dict):
+            logger.error("get_assessment_run_details plan instance error: %s", output)
+            return {"success": False, "error": utils.error_message(f"fetch assessment run {assessment_run_id}", output)}
+
+        run_status = output.get("status")
 
         output, error = await get_assessment_run_controls(
             ctx,
@@ -1219,7 +1228,7 @@ async def get_assessment_run_details(
                 "get_assessment_run_details error: %s",
                 error,
             )
-            return error
+            return {"success": False, "error": utils.error_message(f"fetch the controls of assessment run {assessment_run_id}", error.get("error"))}
 
         items = output.get("items", []) if isinstance(output, dict) else []
 
@@ -1277,7 +1286,7 @@ async def get_assessment_run_details(
         )
         return {
             "success": False,
-            "error": f"Unexpected error: {e}",
+            "error": utils.error_message(f"fetch details of assessment run {assessmentRunId}", e),
         }
 
 @mcp.tool()
@@ -1306,7 +1315,7 @@ async def get_run_evidence_data(
         if not target_evidence_id:
             return {
                 "success": False,
-                "error": "No evidence ID provided",
+                "error": "evidenceId is required and cannot be empty.",
             }
 
         data_payload = {
@@ -1341,7 +1350,7 @@ async def get_run_evidence_data(
             )
             return {
                 "success": False,
-                "error": "Facing internal error",
+                "error": utils.error_message(f"fetch data of evidence {target_evidence_id}", output),
             }
 
         # Evidence file not found
@@ -1351,14 +1360,14 @@ async def get_run_evidence_data(
         ):
             return {
                 "success": False,
-                "error": "No data available to display",
+                "error": f"Evidence {target_evidence_id} has no data file. Check that the run that produced it has completed.",
             }
 
         # Invalid response
         if not isinstance(output, dict) or "fileBytes" not in output:
             return {
                 "success": False,
-                "error": "No data available to display",
+                "error": f"Evidence {target_evidence_id} has no records to display.",
             }
 
         try:
@@ -1372,7 +1381,7 @@ async def get_run_evidence_data(
             )
             return {
                 "success": False,
-                "error": "Unable to parse evidence data",
+                "error": f"Could not read the data of evidence {target_evidence_id}: the file is not valid JSON.",
             }
 
         sample_items = []
@@ -1413,7 +1422,7 @@ async def get_run_evidence_data(
 
         return {
             "success": False,
-            "error": f"Unexpected error: {e}",
+            "error": utils.error_message(f"fetch data of evidence {evidenceId}", e),
         }
 
 
@@ -1491,7 +1500,7 @@ async def add_assessment_input(
 
             if isinstance(resp1, str) or (isinstance(resp1, dict) and ("error" in resp1 or "ErrorMessage" in resp1 or "ErrorDetails" in resp1)):
                 logger.error(f"add_assessment_input step 1 error: {resp1}\n")
-                return {"success": False, "error": f"Failed step 1 (create input placeholder): {resp1}"}
+                return {"success": False, "error": utils.error_message(f"create file input '{input_key}' on assessment {id}", resp1)}
 
             val_str = str(value) if value is not None else ""
             encoded_value = base64.b64encode(val_str.encode('utf-8')).decode('utf-8')
@@ -1519,7 +1528,7 @@ async def add_assessment_input(
 
             if isinstance(resp2, str) or (isinstance(resp2, dict) and ("error" in resp2 or "ErrorMessage" in resp2 or "ErrorDetails" in resp2)):
                 logger.error(f"add_assessment_input step 2 error: {resp2}\n")
-                return {"success": False, "error": f"Failed step 2 (update-input): {resp2}"}
+                return {"success": False, "error": utils.error_message(f"upload the file for input '{input_key}' on assessment {id}", resp2)}
 
             file_val = None
             if isinstance(resp2, dict) and "inputs" in resp2 and input_key in resp2["inputs"]:
@@ -1563,7 +1572,7 @@ async def add_assessment_input(
 
             if isinstance(resp3, str) or (isinstance(resp3, dict) and ("error" in resp3 or "ErrorMessage" in resp3 or "ErrorDetails" in resp3)):
                 logger.error(f"add_assessment_input step 3 error: {resp3}\n")
-                return {"success": False, "error": f"Failed step 3 (final patch): {resp3}"}
+                return {"success": False, "error": utils.error_message(f"save file input '{input_key}' on assessment {id}", resp3)}
 
             return {
                 "success": True,
@@ -1628,7 +1637,7 @@ async def add_assessment_input(
 
             if isinstance(resp, str) or (isinstance(resp, dict) and ("error" in resp or "ErrorMessage" in resp or "ErrorDetails" in resp)):
                 logger.error(f"add_assessment_input non-file error: {resp}\n")
-                return {"success": False, "error": f"Failed to add/update input '{input_key}': {resp}"}
+                return {"success": False, "error": utils.error_message(f"save input '{input_key}' on assessment {id}", resp)}
 
             return {
                 "success": True,
@@ -1637,8 +1646,9 @@ async def add_assessment_input(
             }
 
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error(f"add_assessment_input exception: {e}\n")
-        return {"success": False, "error": f"Unexpected error adding assessment input: {str(e)}"}
+        return {"success": False, "error": utils.error_message(f"save input '{input_key}' on assessment {id}", e)}
 
 
 
@@ -1687,11 +1697,11 @@ async def list_action_blueprints(name : str = None, ctx: Context | None = None) 
         error = utils.build_structured_error(output, "list_action_blueprints")
         if error:
             logger.error(f"list_action_blueprints error: {output}\n")
-            return {"success": False, "error": error}
+            return {"success": False, "error": utils.error_message("list action blueprints", output)}
         
         return output
 
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_action_blueprints error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error list action blueprints: {e}"}
+        return {"success": False, "error": utils.error_message("list action blueprints", e)}

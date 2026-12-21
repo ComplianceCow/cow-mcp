@@ -12,6 +12,7 @@ from fastmcp import Context
 from mcpconfig.config import mcp
 from tools.playbook import blueprint_fit, design_store, preflight
 from utils import utils
+from utils.debug import logger
 
 # Standard Evidence Schema. A fetch rule's evidence starts with FIRST_KEYS and then holds the record fields; a validation rule's evidence (a check, a reconciliation,
 # or a SQL rule that sets or keeps verdicts) adds LAST_KEYS after the record fields. Names are case-sensitive and the order is fixed.
@@ -782,20 +783,26 @@ def check(doc: Any, remediation_columns: dict[str, list[str]] | None, remediatio
 
 
 _blueprint_listing_cache: TTLCache[str, list[dict]] = TTLCache(maxsize=256, ttl=600)
+_blueprint_listing_refreshed: TTLCache[str, bool] = TTLCache(maxsize=256, ttl=60)
 
 
-def _has_workflow_step(doc: Any) -> bool:
+def _workflow_folders(doc: Any) -> set[str]:
+    """The blueprint folders the design's workflow steps name in refs.workflow."""
     steps = (doc.get("spec") or {}).get("steps") if isinstance(doc, dict) and isinstance(doc.get("spec"), dict) else None
-    return isinstance(steps, list) and any(isinstance(s, dict) and s.get("type") == "create_workflow" for s in steps)
+    return {str(folder) for s in (steps if isinstance(steps, list) else []) if isinstance(s, dict) and s.get("type") == "create_workflow"
+            for folder in [(s.get("refs") if isinstance(s.get("refs"), dict) else {}).get("workflow")] if folder}
 
 
-async def _blueprint_listing(ctx: Context | None) -> list[dict] | None:
+async def _blueprint_listing(ctx: Context | None, folders: set[str] | None = None) -> list[dict] | None:
     """The workflow blueprints the platform lists (folder, description, hasDefinition), or None when they cannot be read: the check is then skipped.
-    A listing that was read is kept per tenant for the cache's ttl; a failure is never kept, nor a listing whose tenant is unknown."""
+    A listing that was read is kept per tenant for the cache's ttl; a failure is never kept, nor a listing whose tenant is unknown.
+    A kept listing that lacks one of `folders` is read again (at most once a minute per tenant), so a blueprint created since is checked at once."""
     domain = preflight.identity_of(ctx).get("domainName")
     cached = _blueprint_listing_cache.get(domain) if domain else None
-    if cached is not None:
+    if cached is not None and ((folders or set()) <= {row.get("folder") for row in cached} or domain in _blueprint_listing_refreshed):
         return cached
+    if cached is not None:
+        _blueprint_listing_refreshed[domain] = True
     try:
         from tools.workflow import blueprint_inspect
         output = await utils.make_API_call_to_CCow_and_get_response("/pc-api/v1/workflows", method="GET", request_body={"fields": "basic"}, ctx=ctx)
@@ -820,7 +827,8 @@ async def _backend_validation(yaml_text: str, ctx: Context | None) -> dict:
     except ValueError as e:
         return {"valid": False, "validation_errors": [str(e)]}
     except Exception as e:  # the push module or its settings are not available here
-        return {"valid": None, "problem": f"{type(e).__name__}: {e}"}
+        logger.exception("check_use_case_design could not prepare the backend validation")
+        return {"valid": None, "problem": utils.error_message("ask the catalog to validate the use case", e)}
 
     async def post(payload: dict):
         try:
@@ -836,7 +844,8 @@ async def _backend_validation(yaml_text: str, ctx: Context | None) -> dict:
     try:
         return await push_logic.validate(prepared, post)
     except Exception as e:
-        return {"valid": None, "problem": f"{type(e).__name__}: {e}"}
+        logger.exception("check_use_case_design backend validation failed")
+        return {"valid": None, "problem": utils.error_message("ask the catalog to validate the use case", e)}
 
 
 @mcp.tool()
@@ -892,7 +901,8 @@ async def check_use_case_design(yaml_text: str, remediation_columns: dict[str, l
     if problem:
         return {"valid": False, "errors": [problem], "warnings": [], "checked": {"steps": 0}}
     result = check(doc, remediation_columns, bool(remediation_confirmed_by_user), user_configurable, rule_systems, new_rules, rule_app_types, existing_applications, existing_controls, bool(record_links_confirmed_by_user), matched_use_case_id)
-    blueprint_errors = blueprint_fit.issues(doc, await _blueprint_listing(ctx)) if _has_workflow_step(doc) else []
+    folders = _workflow_folders(doc)
+    blueprint_errors = blueprint_fit.issues(doc, await _blueprint_listing(ctx, folders)) if folders else []
     if blueprint_errors:
         result["errors"] = list(result["errors"]) + blueprint_errors
         result["valid"] = False

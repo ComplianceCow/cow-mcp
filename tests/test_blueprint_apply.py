@@ -443,7 +443,8 @@ class TheTool(unittest.TestCase):
 
         with mock.patch.object(tool.utils, "make_API_call_to_CCow_and_get_response", api):
             result = asyncio.run(tool.create_workflow_from_blueprint(name="Folder"))
-        self.assertEqual(result["error"]["error"]["Message"], "UNAUTHORIZED")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["error"], "Could not create workflow from blueprint: UNAUTHORIZED.")
 
 
 @unittest.skipUnless(JIRA_DIR, fixtures.HINT)

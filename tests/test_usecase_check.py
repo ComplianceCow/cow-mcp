@@ -423,12 +423,37 @@ class BlueprintListing(unittest.TestCase):
     LISTING = {"items": {"JiraGenericWorkflow_PlaybookVersion": {"config": {"metadata": {"name": "Jira", "description": "Creates a Jira ticket"}}}}}
 
     def setUp(self):
-        u._blueprint_listing_cache.clear()
-        self.addCleanup(u._blueprint_listing_cache.clear)
+        for cache in (u._blueprint_listing_cache, u._blueprint_listing_refreshed):
+            cache.clear()
+            self.addCleanup(cache.clear)
 
-    def call(self, domain="uat"):
+    def call(self, domain="uat", folders=None):
         with mock.patch("tools.playbook.preflight.identity_of", return_value={"domainName": domain} if domain else {}):
-            return asyncio.run(u._blueprint_listing(None))
+            return asyncio.run(u._blueprint_listing(None, folders))
+
+    def test_a_blueprint_the_kept_listing_lacks_makes_it_read_again(self):
+        newer = {"items": {**self.LISTING["items"], "NewWorkflow": {"config": {"metadata": {"name": "New"}}}}}
+        api = mock.AsyncMock(side_effect=[self.LISTING, newer])
+        with mock.patch.object(u.utils, "make_API_call_to_CCow_and_get_response", api):
+            self.call(folders={"JiraGenericWorkflow_PlaybookVersion"})
+            got = self.call(folders={"NewWorkflow"})
+            self.call(folders={"NewWorkflow"})
+        self.assertIn("NewWorkflow", {row["folder"] for row in got})
+        self.assertEqual(api.await_count, 2)
+
+    def test_a_blueprint_that_does_not_exist_is_read_again_at_most_once_a_minute(self):
+        with mock.patch.object(u.utils, "make_API_call_to_CCow_and_get_response", mock.AsyncMock(return_value=self.LISTING)) as api:
+            for _ in range(4):
+                self.call(folders={"Misspelled"})
+        self.assertEqual(api.await_count, 2)
+
+    def test_the_tool_asks_for_the_folders_its_workflow_steps_name(self):
+        text = yaml.safe_dump(doc(rule("r", "OkReport", columns(EXTRAS, TICKET)), workflow("w", "OkReport", ["r"], folder="SomeFolder")), sort_keys=False)
+        with mock.patch.object(u, "_blueprint_listing", mock.AsyncMock(return_value=None)) as listing, \
+             mock.patch.object(u, "_backend_validation", mock.AsyncMock(return_value={"valid": True})), \
+             mock.patch.object(u.design_store, "save", return_value=None):
+            asyncio.run(u.check_use_case_design(text, {"OkReport": TICKET}, True))
+        self.assertEqual(listing.await_args.args[1], {"SomeFolder"})
 
     def test_a_design_without_a_workflow_step_does_not_list_blueprints(self):
         text = yaml.safe_dump(doc(rule("r", "OkReport", columns(EXTRAS))), sort_keys=False)

@@ -154,7 +154,7 @@ class AssessmentVO(BaseModel):
         "extra": "ignore"
     }
 
-class AssessmentListVO:
+class AssessmentListVO(BaseModel):
     assessments: Optional[list[AssessmentVO]] = None
     error: Optional[str] = ""
 
