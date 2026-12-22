@@ -1129,9 +1129,7 @@ async def create_application(
     try:
         logger.info("create_application")
         # Check the required inputs before any API call, so a blank value gets a clear message instead of a vague API error.
-        for field, value in (("application_name", application_name), ("application_version", application_version),
-                             ("credential_type", credential_type), ("credential_version", credential_version),
-                             ("credential_name", credential_name)):
+        for field, value in (("application_name", application_name), ("credential_type", credential_type), ("credential_name", credential_name)):
             if not isinstance(value, str) or not value.strip():
                 return {"error": f"{field} is required and cannot be empty."}
         # Tags must be text lists. A single text value is accepted as a one-item list; anything else is rejected here
