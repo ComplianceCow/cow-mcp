@@ -30,13 +30,13 @@ async def get_dashboard_review_periods(ctx: Context | None = None) -> vo.CCFDash
         
         if isinstance(output, str) or  "error" in output:
             logger.error("get_dashboard_review_periods error: {}\n".format(output))
-            return vo.CCFDashboardReviewPeriods(error="Facing internal error")
+            return vo.CCFDashboardReviewPeriods(error=utils.error_message("get dashboard review periods", output))
 
         return vo.CCFDashboardReviewPeriods.model_validate(output)
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_dashboard_review_periods error: {}\n".format(e))
-        return vo.CCFDashboardReviewPeriods(error="Facing internal error")
+        return vo.CCFDashboardReviewPeriods(error=utils.error_message("get dashboard review periods", e))
 
 @mcp.tool()
 async def get_dashboard_data(period: str = "Q1 2024", ctx: Context | None = None) -> vo.DashboardSummaryVO:
@@ -96,13 +96,13 @@ async def get_dashboard_data(period: str = "Q1 2024", ctx: Context | None = None
             logger.error("get_dashboard_data error: {}\n".format(output))
             if "NO_DATA_FOUND" in output["error"]:
                 return vo.DashboardSummaryVO(error=f"There is no data found for the review period: {period}")
-            return vo.DashboardSummaryVO(error="Facing internal error")
+            return vo.DashboardSummaryVO(error=utils.error_message("get dashboard data", output))
 
         return vo.DashboardSummaryVO.model_validate(output)
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_dashboard_data error: {}\n".format(e))
-        return vo.DashboardSummaryVO(error="Facing internal error")
+        return vo.DashboardSummaryVO(error=utils.error_message("get dashboard data", e))
   
 @mcp.tool()
 async def fetch_dashboard_framework_controls(period: str, framework_name : str, ctx: Context | None = None) -> vo.FrameworkControlListVO:
@@ -159,7 +159,7 @@ async def fetch_dashboard_framework_controls(period: str, framework_name : str, 
         
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_dashboard_framework_controls error: {}\n".format(output))
-            return vo.FrameworkControlListVO(error="Facing internal error")
+            return vo.FrameworkControlListVO(error=utils.error_message("fetch dashboard framework controls", output))
         
         controls: list[vo.FramworkControlVO] = []
         if output["items"]:
@@ -176,7 +176,7 @@ async def fetch_dashboard_framework_controls(period: str, framework_name : str, 
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_dashboard_framework_controls error: {}\n".format(e))
-        return vo.FrameworkControlListVO(error="Facing internal error")
+        return vo.FrameworkControlListVO(error=utils.error_message("fetch dashboard framework controls", e))
     
 @mcp.tool()
 async def fetch_dashboard_framework_summary(period: str, framework_name : str, ctx: Context | None = None) -> vo.FrameworkControlListVO:
@@ -233,7 +233,7 @@ async def fetch_dashboard_framework_summary(period: str, framework_name : str, c
         
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_dashboard_framework_summary error: {}\n".format(output))
-            return vo.FrameworkControlListVO(error="Facing internal error")
+            return vo.FrameworkControlListVO(error=utils.error_message("fetch dashboard framework summary", output))
         
         controls: list[vo.FramworkControlVO] = []
         if output["items"]:
@@ -250,7 +250,7 @@ async def fetch_dashboard_framework_summary(period: str, framework_name : str, c
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_dashboard_framework_summary error: {}\n".format(e))
-        return vo.FrameworkControlListVO(error="Facing internal error")
+        return vo.FrameworkControlListVO(error=utils.error_message("fetch dashboard framework summary", e))
     
 @mcp.tool()
 async def get_dashboard_common_controls_details(period: str, complianceStatus: str="", controlStatus: str="",  priority: str="", controlCategoryName: str="",page: int=1, pageSize:  int=50, ctx: Context | None = None) -> vo.CommonControlListVO:
@@ -317,7 +317,7 @@ async def get_dashboard_common_controls_details(period: str, complianceStatus: s
         logger.debug("output: {}\n".format(json.dumps(output)))
         if isinstance(output, str) or  "error" in output:
             logger.error("get_dashboard_common_controls_details error: {}\n".format(output))
-            return vo.CommonControlListVO(error="Facing internal error")
+            return vo.CommonControlListVO(error=utils.error_message("get the dashboard common controls", output))
         
         controls: list[vo.CommonControlVO] = []
         if output["items"]:
@@ -334,7 +334,7 @@ async def get_dashboard_common_controls_details(period: str, complianceStatus: s
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_dashboard_common_controls_details error: {}\n".format(e))
-        return vo.CommonControlListVO(error="Facing internal error")
+        return vo.CommonControlListVO(error=utils.error_message("get the dashboard common controls", e))
 
 
 # @mcp.prompt()
@@ -401,7 +401,7 @@ async def get_top_over_due_controls_detail(period: str = "Q1 2024", count: int =
         logger.debug("output: {}\n".format(json.dumps(output)))
         if isinstance(output, str) or  "error" in output:
             logger.error("get_top_over_due_controls_detail error: {}\n".format(output))
-            return vo.OverdueControlListVO(error="Facing internal error")
+            return vo.OverdueControlListVO(error=utils.error_message("get the top overdue controls", output))
         
         controls: list[vo.OverdueControlVO] = []
         if output["items"]:
@@ -413,7 +413,7 @@ async def get_top_over_due_controls_detail(period: str = "Q1 2024", count: int =
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_top_over_due_controls_detail error: {}\n".format(e))
-        return vo.OverdueControlListVO(error="Facing internal error")
+        return vo.OverdueControlListVO(error=utils.error_message("get the top overdue controls", e))
 
 @mcp.tool()
 async def get_top_non_compliant_controls_detail(period: str, count= 1, page=1, ctx: Context | None = None) -> vo.NonCompliantControlListVO: 
@@ -450,7 +450,7 @@ async def get_top_non_compliant_controls_detail(period: str, count= 1, page=1, c
         logger.debug("output: {}\n".format(json.dumps(output)))
         if isinstance(output, str) or  "error" in output:
             logger.error("get_top_non_compliant_controls_detail error: {}\n".format(output))
-            return vo.NonCompliantControlListVO(error="Facing internal error")
+            return vo.NonCompliantControlListVO(error=utils.error_message("get the top non-compliant controls", output))
         
         controls: list[vo.NonCompliantControlVO] = []
         if output["items"]:
@@ -462,5 +462,5 @@ async def get_top_non_compliant_controls_detail(period: str, count= 1, page=1, c
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_top_non_compliant_controls_detail error: {}\n".format(e))
-        return vo.NonCompliantControlListVO(error="Facing internal error")
+        return vo.NonCompliantControlListVO(error=utils.error_message("get the top non-compliant controls", e))
     

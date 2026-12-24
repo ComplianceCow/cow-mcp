@@ -32,7 +32,7 @@ async def playbook_bulk_create_usecase_sessions(
         BulkUseCaseSessionsResponseVO containing:
             - total (int): Number of use cases sent.
             - created (list): One entry per session started, with index (the row's position, from 0), session_id, session_type and chatUrl.
-              Show the user each chatUrl next to its use case.
+              Show the user each uiLink (a ready-made markdown link, copy it verbatim) next to its use case.
             - failed (list): Rows whose session could not be started (index, error). The others are still created; report both and offer to
               retry only the failed rows.
         On a rejected request (for example a row without a description) the API's error is returned instead.
@@ -47,10 +47,13 @@ async def playbook_bulk_create_usecase_sessions(
 
         result = playbook_vo.BulkUseCaseSessionsResponseVO(**output)
         for session in result.created:
-            session.chatUrl = utils.get_ui_url(f"ui/genai-orchestrator-assistant?chat_id={session.session_id}&chat_type={session.session_type or 'orchestrator'}")
+            # chatUrl is kept for compatibility; uiUrl / uiLink are the standard keys every tool uses.
+            session.chatUrl = utils.get_chat_ui_url(session.session_id, session.session_type)
+            session.uiUrl = session.chatUrl
+            session.uiLink = utils.markdown_link(f"Use case {session.index + 1}", session.chatUrl)
         return result
 
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("playbook_bulk_create_usecase_sessions error: {}\n".format(e))
-        return playbook_vo.BulkUseCaseSessionsResponseVO(error="Facing internal error")
+        return playbook_vo.BulkUseCaseSessionsResponseVO(error=utils.error_message("create the use case sessions", e))

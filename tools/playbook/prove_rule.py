@@ -268,10 +268,11 @@ async def prove( rule_name: str, chosen: Any, wait_seconds: int, adapters: dict 
             }
             if entry not in applications:
                 applications.append(entry)
-        missing, ambiguous = [], {}
+        missing, ambiguous, tenant = [], {}, []
     else:
         needs = application_needs(structure)
-        applications, missing, ambiguous = pick_applications(needs, await a["apps"](), chosen)
+        tenant = await a["apps"]()
+        applications, missing, ambiguous = pick_applications(needs, tenant, chosen)
     if ambiguous:
         return {"success": True, "rule": rule_name, "verdict": "NEEDS_CHOICE", "candidates": ambiguous,
                 "fix": "several validated applications fit: call again with `applications` naming the one the rule is for (its name or id), for example the application the design names for it"}

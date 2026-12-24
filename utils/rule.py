@@ -701,6 +701,48 @@ def validate_rule_structure(rule_data: dict[str, Any]) -> dict[str, Any]:
                     f"(and vice versa). Known inputsMeta__ names: {sorted(meta_names)}."
                 )
 
+    # outputsMeta__ (mandatory for all rules, even DRAFT; the draft template always carries it).
+    # Structural check only, same as inputsMeta__: the mandatory compliance outputs
+    # (CompliancePCT_, ComplianceStatus_, LogFile) are a completion-only requirement handled by
+    # status detection, so an in-progress rule is not rejected for lacking them. Previously this
+    # section was never validated, so a missing/malformed outputsMeta__ passed through unnoticed.
+    outputs_meta = spec.get("outputsMeta__")
+    if not isinstance(outputs_meta, list):
+        errors.append(
+            "spec.outputsMeta__ is mandatory and must be an array. Each entry needs "
+            "'name' and 'dataType' (allowed: " + ", ".join(sorted(VALID_INPUT_DATA_TYPES)) + "), "
+            "e.g. {name: \"LogFile\", dataType: \"FILE\", required: true}."
+        )
+    else:
+        seen_outputs = set()
+        for i, o in enumerate(outputs_meta):
+            if not isinstance(o, dict):
+                errors.append(f"spec.outputsMeta__[{i}] must be an object.")
+                continue
+            oname = o.get("name")
+            if not oname:
+                errors.append(f"spec.outputsMeta__[{i}] is missing 'name'.")
+            elif oname in seen_outputs:
+                # Duplicate/shadowed outputs are what the recipes' output-cleanliness review
+                # asks to avoid, so reject them here as well.
+                errors.append(
+                    f"spec.outputsMeta__[{i}].name {oname!r} is duplicated. Each output "
+                    f"must be defined once."
+                )
+            else:
+                seen_outputs.add(oname)
+            odtype = o.get("dataType")
+            if not odtype:
+                errors.append(
+                    f"spec.outputsMeta__[{i}] ('{oname}') is missing 'dataType'. "
+                    f"Allowed: {', '.join(sorted(VALID_INPUT_DATA_TYPES))}."
+                )
+            elif str(odtype).upper() not in VALID_INPUT_DATA_TYPES:
+                errors.append(
+                    f"spec.outputsMeta__[{i}] ('{oname}') has invalid dataType {odtype!r}. "
+                    f"Allowed: {', '.join(sorted(VALID_INPUT_DATA_TYPES))}."
+                )
+
     # ioMap (key must be present; empty list allowed for in-progress rules)
     io_map = spec.get("ioMap")
     if io_map is None:
@@ -856,7 +898,12 @@ def fetch_rules_api(params: dict[str, Any] = None, ctx: Optional[Context] = None
                 
                 meta =data.get('meta',None)
                 if meta:
-                    combined_rules.append(vo.SimplifiedRuleVO.model_validate({**meta, "catalog": data.get("catalog")}))
+                    combined_rules.append(vo.SimplifiedRuleVO.model_validate({
+                        **meta,
+                        "catalog": data.get("catalog"),
+                        # Existing rule -> hyperlink chosen by the rule's own `catalog` field (global / local).
+                        **utils.ui_fields(meta.get("name"), utils.get_rule_ui_url(meta.get("name"), data.get("catalog"))),
+                    }))
                 
             total_pages = int(response.get("totalPage", 0))
             cur_page += 1
@@ -1073,9 +1120,10 @@ def fetch_cc_rule_by_id(rule_id: str, ctx: Optional[Context] = None) -> dict[str
             path=wsutils.build_api_url(endpoint=f"{constants.URL_GET_CC_RULE_BY_ID.replace('{id}',rule_id)}"),
             header=headers
         )
-        return rule_response
+        return rule_response or {}
     except Exception as e:
-        return {"error": f"Failed to fetch the rule: {e}"}
+        logger.error(f"fetch_cc_rule_by_id error: {e}")
+        return {"error": utils.error_message(f"fetch rule '{rule_id}'", e)}
     
 def fetch_cc_rule_by_name(rule_name: str, ctx: Optional[Context] = None) -> dict[str, Any]:
     params={
@@ -1097,7 +1145,8 @@ def fetch_cc_rule_by_name(rule_name: str, ctx: Optional[Context] = None) -> dict
         else:
             return []
     except Exception as e:
-        return {"error": f"Failed to fetch the rule: {e}"}
+        logger.error(f"fetch_cc_rule_by_name error: {e}")
+        return {"error": utils.error_message(f"fetch rule '{rule_name}'", e)}
     
 def attach_rule_to_control_api(control_id: str, body:dict, ctx: Optional[Context] = None) -> dict[str, Any]:
 
@@ -1114,7 +1163,8 @@ def attach_rule_to_control_api(control_id: str, body:dict, ctx: Optional[Context
         return {"success":True ,"status": "attached", "message": "Rule attached to control successfully", "timestamp": datetime.now().isoformat()}
     
     except Exception as e:
-        return {"error": f"Failed while associating rule with control: {e}"}
+        logger.error(f"attach_rule_to_control_api error: {e}")
+        return {"error": utils.error_message(f"attach the rule to control {control_id}", e)}
 
 def validate_and_format_content(content: str, file_format: str) -> tuple[str, bool, str]:
     """Validate and format content based on file type. Returns (formatted_content, is_valid, message)."""
@@ -1450,7 +1500,12 @@ def fetch_action_rules_api(params: dict[str, Any] = None, include_read_me: bool 
                 if data.get("readmeData") and isinstance(meta, dict):
                     meta["readmeData"] = data["readmeData"]
                 if meta:
-                    combined_rules.append(vo.SimplifiedRuleVO.model_validate({**meta, "catalog": data.get("catalog")}))
+                    combined_rules.append(vo.SimplifiedRuleVO.model_validate({
+                        **meta,
+                        "catalog": data.get("catalog"),
+                        # Existing rule -> hyperlink chosen by the rule's own `catalog` field (global / local).
+                        **utils.ui_fields(meta.get("name"), utils.get_rule_ui_url(meta.get("name"), data.get("catalog"))),
+                    }))
 
             total_pages = int(response.get("totalPage", 0))
             cur_page += 1
@@ -2056,3 +2111,18 @@ async def request_rule_input_api(
             constants.host + endpoint,
         )
         raise ValueError('The platform request failed. Please retry or contact support.') from None
+
+
+def with_rule_ui_link(rule_response: Any, fallback_name: str = "") -> Any:
+    """Adds the standard `uiUrl` / `uiLink` fields to a fetched EXISTING rule (a dict, or a list of dicts).
+
+    The link comes from the rule's own `catalog` field ("globalcatalog" / "localcatalog"); a rule that has no
+    catalog field is treated as local. Anything that is not a rule dict is returned unchanged."""
+    if isinstance(rule_response, list):
+        return [with_rule_ui_link(item, fallback_name) for item in rule_response]
+    if not isinstance(rule_response, dict) or rule_response.get("error"):
+        return rule_response
+    name = rule_response.get("name") or (rule_response.get("meta") or {}).get("name") or fallback_name
+    if not name:
+        return rule_response
+    return {**rule_response, **utils.ui_fields(name, utils.get_rule_ui_url(name, rule_response.get("catalog")))}

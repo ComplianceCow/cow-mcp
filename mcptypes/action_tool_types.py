@@ -18,6 +18,7 @@ class ActionSpecVO(BaseModel):
     filePathHash: Optional[str] = ""
     state: Optional[str] = ""
     uiUrl: Optional[str] = ""
+    uiLink: Optional[str] = ""  # ready-made markdown link to uiUrl; show verbatim
     model_config = {
         "extra": "ignore"
     }
@@ -95,6 +96,7 @@ class ActionCreateResponseVO(BaseModel):
     message: Optional[str] = ""
     error: Optional[str] = ""
     uiUrl: Optional[str] = ""
+    uiLink: Optional[str] = ""  # ready-made markdown link to uiUrl; show verbatim
     model_config = {
         "extra": "ignore"
     }

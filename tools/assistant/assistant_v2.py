@@ -56,7 +56,7 @@ async def assit_create_assessment(yaml_content: str, ctx: Context | None = None)
             logger.debug("create_assessment yaml_content: {}\n".format(yaml_content))
         except Exception as ye:
             logger.error(f"create_assessment error: Invalid YAML: {ye}\n")
-            return {"success": False, "error": f"Invalid YAML: {ye}"}
+            return {"success": False, "error": f"yaml_content is not valid YAML: {ye}"}
 
         # Extract name
         name = None
@@ -90,11 +90,11 @@ async def assit_create_assessment(yaml_content: str, ctx: Context | None = None)
             # Handle error response
             if isinstance(categories_resp, str):
                 logger.error(f"create_assessment error: Failed to fetch categories: {categories_resp}\n")
-                return {"success": False, "error": f"Failed to fetch assessment categories"}
+                return {"success": False, "error": utils.error_message("fetch the assessment categories", categories_resp)}
             
             if isinstance(categories_resp, dict) and categories_resp.get("Description"):
                 logger.error(f"create_assessment error: Failed to fetch categories: {categories_resp}\n")
-                return {"success": False, "error": f"Failed to fetch assessment categories"}
+                return {"success": False, "error": utils.error_message("create assessment", None)}
             
             # Expect list response
             items = categories_resp
@@ -118,18 +118,18 @@ async def assit_create_assessment(yaml_content: str, ctx: Context | None = None)
                 # Handle error response from category creation
                 if isinstance(create_category_resp, str):
                     logger.error(f"create_assessment error: Failed to create category: {create_category_resp}\n")
-                    return {"success": False, "error": f"Failed to create category"}
+                    return {"success": False, "error": utils.error_message(f"create category '{category_name}'", create_category_resp)}
                 
                 if isinstance(create_category_resp, dict):
                     if "Message" in create_category_resp:
                         logger.error(f"create_assessment error: Failed to create category: {create_category_resp}\n")
-                        return {"success": False, "error": create_category_resp}
+                        return {"success": False, "error": utils.error_message(f"create category '{category_name}'", create_category_resp)}
 
                     # Extract category ID from successful creation
                     category_id = create_category_resp.get("id")
                     if not category_id:
                         logger.error(f"create_assessment error: Category created but no ID returned: {create_category_resp}\n")
-                        return {"success": False, "error": f"Failed to create category"}
+                        return {"success": False, "error": f"Could not create category '{category_name}': ComplianceCow returned no category ID."}
                     
                     logger.info(f"Category '{category_name}' created successfully with ID: {category_id}\n")
                 else:
@@ -141,14 +141,14 @@ async def assit_create_assessment(yaml_content: str, ctx: Context | None = None)
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error(f"create_assessment error: Unable to resolve or create category: {e}\n")
-            return {"success": False, "error": f"Unable to resolve or create category: {e}"}
+            return {"success": False, "error": utils.error_message("create assessment", e)}
 
         try:
             file_bytes = yaml_content.encode("utf-8")
             file_b64 = base64.b64encode(file_bytes).decode("utf-8")
         except Exception as be:
             logger.error(f"create_assessment error: Failed to encode YAML content: {be}\n")
-            return {"success": False, "error": f"Failed to encode YAML content: {be}"}
+            return {"success": False, "error": "yaml_content could not be encoded as UTF-8 text."}
 
         payload = {
             "name": str(name).strip(),
@@ -169,40 +169,37 @@ async def assit_create_assessment(yaml_content: str, ctx: Context | None = None)
         # Ensure response is always a dict (utils can return string on error)
         if isinstance(resp, str):
             logger.error("create_assessment error: {}\n".format(resp))
-            return {"success": False, "error": resp}
+            return {"success": False, "error": utils.error_message("create assessment", resp)}
         
         # If response is already a dict, check for error fields
         if isinstance(resp, dict):
             if "Message" in resp:
                 logger.error("create_assessment error: {}\n".format(resp))
-                return {"success": False, "error": resp}
+                return {"success": False, "error": utils.error_message("create assessment", resp)}
             
             # Extract assessment ID from response
             assessment_id = resp.get("id", "")
             
-            # Build UI URL
-            ui_url = ""
-            try:
-                base_host = constants.host.rstrip("/api") if hasattr(constants, "host") and isinstance(constants.host, str) else getattr(constants, "host", "")
-                ui_url = f"{base_host}/ui/assessment-controls/{assessment_id}" if base_host and assessment_id else ""
-            except Exception:
-                ui_url = ""
-            
+            # Build UI URL with the shared helper (the old inline `host.rstrip("/api")` stripped
+            # characters, not the "/api" suffix, and could corrupt the host name).
+            ui_url = utils.get_assessment_details_ui_url(assessment_id)
+
             if assessment_id:
                 logger.info(f"Assessment created successfully with ID: {assessment_id}")
             if ui_url:
                 logger.info(f"Assessment created URL: {ui_url}")
             
             # Return successful response with URL and category name
-            return {"success": True, "data": resp, "url": ui_url, "categoryName": category_name}
+            # Standard link keys (uiUrl / uiLink) replace the old inconsistent "url" key.
+            return {"success": True, "data": resp, **utils.ui_fields(str(name).strip(), ui_url), "categoryName": category_name}
         
         # Fallback: wrap unexpected response type
         logger.error("create_assessment error: Unexpected response type: {}\n".format(type(resp)))
-        return {"success": False, "error": f"Unexpected response type: {resp}"}
+        return {"success": False, "error": utils.error_message("create assessment", resp)}
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("create_assessment error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error creating assessment: {e}"}
+        return {"success": False, "error": utils.error_message("create assessment", e)}
 
 
 
@@ -293,17 +290,17 @@ async def assit_suggest_control_config_citations(
         # Handle error response
         if isinstance(resp, str):
             logger.error("suggest_control_config_citations error: {}\n".format(resp))
-            return {"success": False, "error": resp}
+            return {"success": False, "error": utils.error_message("suggest control config citations", resp)}
         
         if isinstance(resp, dict):
             # Check for error fields
             if "error" in resp:
                 logger.error("suggest_control_config_citations error: {}\n".format(resp.get("error")))
-                return {"success": False, "error": resp.get("error")}
+                return {"success": False, "error": utils.error_message("suggest control config citations", resp)}
             
             if "Message" in resp:
                 logger.error("suggest_control_config_citations error: {}\n".format(resp))
-                return {"success": False, "error": resp}
+                return {"success": False, "error": utils.error_message("suggest control config citations", resp)}
             
             # Abstract and return only necessary fields
             items = resp.get("items", [])
@@ -337,12 +334,12 @@ async def assit_suggest_control_config_citations(
         
         # Fallback: wrap unexpected response type
         logger.error("suggest_control_config_citations error: Unexpected response type: {}\n".format(type(resp)))
-        return {"success": False, "error": f"Unexpected response type: {resp}"}
+        return {"success": False, "error": utils.error_message("suggest control config citations", resp)}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("suggest_control_config_citations error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error suggesting control citations: {e}"}
+        return {"success": False, "error": utils.error_message("suggest control config citations", e)}
 
 
 @mcp.tool()
@@ -377,7 +374,7 @@ async def assit_list_assessments(
 
         if isinstance(output, str) or "error" in output:
             logger.error("list_assessments error: {}\n".format(output))
-            return assessment_vo.AssessmentListVO(error="Facing internal error")
+            return assessment_vo.AssessmentListVO(error=utils.error_message("list assessments", output))
         
         assessments: list[assessment_vo.AssessmentVO] = []
         
@@ -404,7 +401,7 @@ async def assit_list_assessments(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_assessments error: {}\n".format(e))
-        return assessment_vo.AssessmentListVO(error="Facing internal error")
+        return assessment_vo.AssessmentListVO(error=utils.error_message("list assessments", e))
 
 
 @mcp.tool()
@@ -459,7 +456,7 @@ async def assit_list_assessment_control_configs(
             if isinstance(output, str) or (isinstance(output, dict) and "error" in output):
                 if cur_page == 1:
                     logger.error("list_assessment_control_configs error: {}\n".format(output))
-                    return {"success": False, "error": "Failed to fetch controls"}
+                    return {"success": False, "error": utils.error_message("list assessment control configs", None)}
                 # If error on subsequent pages, break and return what we have
                 has_next = False
                 break
@@ -506,7 +503,7 @@ async def assit_list_assessment_control_configs(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_assessment_control_configs error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error listing assessment controls: {e}"}
+        return {"success": False, "error": utils.error_message("list assessment control configs", e)}
 
 
 # @mcp.tool()
@@ -575,13 +572,13 @@ async def assit_create_control_config(
         # Handle error response
         if isinstance(resp, str):
             logger.error("create_control_config error: {}\n".format(resp))
-            return {"success": False, "error": resp}
+            return {"success": False, "error": utils.error_message("create control config", resp)}
         
         if isinstance(resp, dict):
             # Check for error fields
             if "Message" in resp:
                 logger.error("create_control_config error: {}\n".format(resp))
-                return {"success": False, "error": resp}
+                return {"success": False, "error": utils.error_message("create control config", resp)}
             
             # Abstract and return only necessary fields
             control = {
@@ -595,12 +592,12 @@ async def assit_create_control_config(
         
         # Fallback: wrap unexpected response type
         logger.error("create_control_config error: Unexpected response type: {}\n".format(type(resp)))
-        return {"success": False, "error": f"Unexpected response type: {resp}"}
+        return {"success": False, "error": utils.error_message("create control config", resp)}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("create_control_config error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error creating control: {e}"}
+        return {"success": False, "error": utils.error_message("create control config", e)}
 
 
 @mcp.tool()
@@ -723,7 +720,7 @@ async def assit_attach_citation_to_control_config(
 
         if isinstance(link_resp, str):
             logger.error("attach_citation_to_control_config error linking authority document assessment: {}\n".format(link_resp))
-            return {"success": False, "error": link_resp}
+            return {"success": False, "error": utils.error_message("attach citation to control config", link_resp)}
 
         if isinstance(link_resp, dict):
             if "Message" in link_resp:
@@ -731,7 +728,7 @@ async def assit_attach_citation_to_control_config(
                     logger.info(f"attach_citation_to_control_config: Authority document assessment already linked: {link_resp}\n")
                 else:
                     logger.error("attach_citation_to_control_config error linking authority document assessment: {}\n".format(link_resp))
-                    return {"success": False, "error": link_resp}
+                    return {"success": False, "error": utils.error_message("attach citation to control config", link_resp)}
 
         # Build payload
         payload = {
@@ -760,13 +757,13 @@ async def assit_attach_citation_to_control_config(
         # Handle error response
         if isinstance(resp, str):
             logger.error("attach_citation_to_control_config error: {}\n".format(resp))
-            return {"success": False, "error": resp}
+            return {"success": False, "error": utils.error_message("attach the citation to the control config", resp)}
         
         if isinstance(resp, dict):
             # Check for error fields
             if "Message" in resp and resp.get("Message") != "AUTHORITY_DOCUMENT_EXISTS":
                 logger.error("attach_citation_to_control_config error: {}\n".format(resp))
-                return {"success": False, "error": resp}
+                return {"success": False, "error": utils.error_message("attach the citation to the control config", resp)}
 
             # Abstract and return only necessary fields
             items = resp.get("items", [])
@@ -820,12 +817,12 @@ async def assit_attach_citation_to_control_config(
         
         # Fallback: wrap unexpected response type
         logger.error("attach_citation_to_control_config error: Unexpected response type: {}\n".format(type(resp)))
-        return {"success": False, "error": f"Unexpected response type: {resp}"}
+        return {"success": False, "error": utils.error_message("attach the citation to the control config", resp)}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("attach_citation_to_control_config error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error attaching citation to control: {e}"}
+        return {"success": False, "error": utils.error_message("attach the citation to the control config", e)}
 
 @mcp.tool()
 async def assit_create_sql_query_evidence(
@@ -953,17 +950,17 @@ async def assit_create_sql_query_evidence(
         # Handle error response
         if isinstance(resp, str):
             logger.error("create_sql_query_evidence error: {}\n".format(resp))
-            return {"success": False, "error": resp}
+            return {"success": False, "error": utils.error_message("create SQL query evidence", resp)}
         
         if isinstance(resp, dict):
             # Check for error fields
             if "Message" in resp:
                 logger.error("create_sql_query_evidence error: {}\n".format(resp))
-                return {"success": False, "error": resp}
+                return {"success": False, "error": utils.error_message("create SQL query evidence", resp)}
             
             if "error" in resp:
                 logger.error("create_sql_query_evidence error: {}\n".format(resp.get("error")))
-                return {"success": False, "error": resp.get("error")}
+                return {"success": False, "error": utils.error_message("create SQL query evidence", resp)}
 
             rule_id = resp.get("ruleId")
             evidence_id = resp.get("evidenceId")
@@ -979,12 +976,12 @@ async def assit_create_sql_query_evidence(
         
         # Fallback: wrap unexpected response type
         logger.error("create_sql_query_evidence error: Unexpected response type: {}\n".format(type(resp)))
-        return {"success": False, "error": f"Unexpected response type: {resp}"}
+        return {"success": False, "error": utils.error_message("create SQL query evidence", resp)}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("create_sql_query_evidence error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error creating SQL query: {e}"}
+        return {"success": False, "error": utils.error_message("create SQL query evidence", e)}
 
 @mcp.tool()
 async def assit_list_sql_query_evidence(
@@ -1028,12 +1025,12 @@ async def assit_list_sql_query_evidence(
         
         if isinstance(output, str) or (isinstance(output, dict) and "error" in output):
             logger.error("list_sql_query_evidence error: {}\n".format(output))
-            return {"success": False, "error": "Failed to fetch SQL query evidences"}
+            return {"success": False, "error": utils.error_message("list SQL query evidence", output)}
         
         if isinstance(output, dict):
             if "Message" in output:
                 logger.error("list_sql_query_evidence error: {}\n".format(output))
-                return {"success": False, "error": output}
+                return {"success": False, "error": utils.error_message("list SQL query evidence", output)}
             
             items = output.get("items", [])
             if not isinstance(items, list):
@@ -1043,12 +1040,12 @@ async def assit_list_sql_query_evidence(
             return {"success": True, "evidences": items, "totalCount": len(items)}
 
         logger.error("list_sql_query_evidence error: Unexpected response type: {}\n".format(type(output)))
-        return {"success": False, "error": f"Unexpected response type: {output}"}
+        return {"success": False, "error": utils.error_message("list SQL query evidence", output)}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_sql_query_evidence error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error listing SQL query evidences: {e}"}
+        return {"success": False, "error": utils.error_message("list SQL query evidence", e)}
 
 @mcp.tool()
 async def assit_update_sql_query_evidence(
@@ -1160,17 +1157,17 @@ async def assit_update_sql_query_evidence(
         # Handle error response
         if isinstance(resp, str):
             logger.error("update_sql_query_evidence error: {}\n".format(resp))
-            return {"success": False, "error": resp}
+            return {"success": False, "error": utils.error_message("update SQL query evidence", resp)}
         
         if isinstance(resp, dict):
             # Check for error fields
             if "Message" in resp:
                 logger.error("update_sql_query_evidence error: {}\n".format(resp))
-                return {"success": False, "error": resp}
+                return {"success": False, "error": utils.error_message("update SQL query evidence", resp)}
             
             if "error" in resp:
                 logger.error("update_sql_query_evidence error: {}\n".format(resp.get("error")))
-                return {"success": False, "error": resp.get("error")}
+                return {"success": False, "error": utils.error_message("update SQL query evidence", resp)}
 
             updated_evidence_id = resp.get("evidenceId") or str(evidenceId).strip()
 
@@ -1182,12 +1179,12 @@ async def assit_update_sql_query_evidence(
             }
         
         logger.error("update_sql_query_evidence error: Unexpected response type: {}\n".format(type(resp)))
-        return {"success": False, "error": f"Unexpected response type: {resp}"}
+        return {"success": False, "error": utils.error_message("update SQL query evidence", resp)}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("update_sql_query_evidence error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error updating SQL query evidence: {e}"}
+        return {"success": False, "error": utils.error_message("update SQL query evidence", e)}
 
 
 def convert_lineage_schedules(lineage_list: list[LineageVO]) -> None:
@@ -1279,7 +1276,7 @@ async def assit_fetch_control_source_summary(controlId: str, ctx: Context | None
 
         if isinstance(resp, str):
             logger.error("fetch_control_source_summary error: {}\n".format(resp))
-            return ControlSourceSummaryResponseVO(success=False, error=resp)
+            return ControlSourceSummaryResponseVO(success=False, error=utils.error_message("fetch control source summary", resp))
 
         if isinstance(resp, dict):
             if "Message" in resp:
@@ -1309,7 +1306,7 @@ async def assit_fetch_control_source_summary(controlId: str, ctx: Context | None
                 logger.debug(traceback.format_exc())
                 return ControlSourceSummaryResponseVO(
                     success=False, 
-                    error=f"Failed to parse response: {parse_error}"
+                    error=utils.error_message("fetch control source summary", None)
                 )
 
         logger.error(
@@ -1319,7 +1316,7 @@ async def assit_fetch_control_source_summary(controlId: str, ctx: Context | None
         )
         return ControlSourceSummaryResponseVO(
             success=False, 
-            error=f"Unexpected response type: {resp}", 
+            error=utils.error_message("fetch control source summary", resp), 
             next_action="create sql query evidence"
         )
 
@@ -1328,7 +1325,7 @@ async def assit_fetch_control_source_summary(controlId: str, ctx: Context | None
         logger.error("fetch_control_source_summary error: {}\n".format(e))
         return ControlSourceSummaryResponseVO(
             success=False,
-            error=f"Unexpected error fetching control source summary: {e}",
+            error=utils.error_message("fetch control source summary", e),
         )
 
 @mcp.tool()
@@ -1393,12 +1390,12 @@ async def assit_get_evidence_sample_data(controlConfigId: str, evidenceNames: li
 
         if isinstance(resp, str):
             logger.error("get_evidence_sample_data error: {}\n".format(resp))
-            return {"success": False, "error": resp}
+            return {"success": False, "error": utils.error_message("get evidence sample data", resp)}
 
         if isinstance(resp, dict):
             if "error" in resp or "Message" in resp:
                 logger.error("get_evidence_sample_data error: {}\n".format(resp))
-                return {"success": False, "error": resp.get("error") or resp}
+                return {"success": False, "error": utils.error_message("get evidence sample data", resp) or resp}
 
             logger.info("get_evidence_sample_data: Received dict payload\n")
 
@@ -1419,13 +1416,13 @@ async def assit_get_evidence_sample_data(controlConfigId: str, evidenceNames: li
         logger.error("get_evidence_sample_data error: Unexpected response type: {}\n".format(type(resp)))
         return {
             "success": False,
-            "error": f"Unexpected response type: {resp}",
+            "error": utils.error_message("get evidence sample data", resp),
         }
 
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_evidence_sample_data error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error fetching evidence samples: {e}"}
+        return {"success": False, "error": utils.error_message("get evidence sample data", e)}
 
 # @mcp.tool()
 async def assit_get_entity_hierarchy(ctx: Context | None = None) -> dict:
@@ -1449,25 +1446,25 @@ async def assit_get_entity_hierarchy(ctx: Context | None = None) -> dict:
         # Handle error response
         if isinstance(output, str) or (isinstance(output, dict) and "error" in output):
             logger.error("get_entity_hierarchy error: {}\n".format(output))
-            return {"success": False, "error": "Failed to fetch entity hierarchy"}
+            return {"success": False, "error": utils.error_message("get entity hierarchy", output)}
         
         # Check for error fields in response
         if isinstance(output, dict):
             if "Message" in output:
                 logger.error("get_entity_hierarchy error: {}\n".format(output))
-                return {"success": False, "error": output}
+                return {"success": False, "error": utils.error_message("get entity hierarchy", output)}
             
             logger.info(f"get_entity_hierarchy: Successfully retrieved entity hierarchy\n")
             return {"success": True, "data": output}
         
         # Fallback: wrap unexpected response type
         logger.error("get_entity_hierarchy error: Unexpected response type: {}\n".format(type(output)))
-        return {"success": False, "error": f"Unexpected response type: {output}"}
+        return {"success": False, "error": utils.error_message("get entity hierarchy", output)}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_entity_hierarchy error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error fetching entity hierarchy: {e}"}
+        return {"success": False, "error": utils.error_message("get entity hierarchy", e)}
 
 @mcp.tool()
 async def assit_create_control_config_note(
@@ -1561,8 +1558,8 @@ async def assit_create_control_config_note(
             ctx=ctx
         )
 
-        if resp_raw.status_code == 502:
-            return {"success": False, "error": error_constants.ERROR_BAD_GATEWAY}
+        if isinstance(resp_raw, str):
+            return {"success": False, "error": utils.error_message("create control config note", resp_raw)}
         
         
         if resp_raw.status_code == 201:
@@ -1598,16 +1595,16 @@ async def assit_create_control_config_note(
             # Check for error fields in response
             if isinstance(error_resp, dict):
                 if "Message" in error_resp:
-                    return {"success": False, "error": error_resp}
+                    return {"success": False, "error": utils.error_message("create control config note", error_resp)}
                 if "error" in error_resp:
-                    return {"success": False, "error": error_resp.get("error")}
+                    return {"success": False, "error": utils.error_message("create control config note", error_resp)}
 
-            return {"success": False, "error": f"Failed to create note: HTTP {resp_raw.status_code}"}
+            return {"success": False, "error": utils.error_message("create the note", {"statusCode": resp_raw.status_code})}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("create_control_config_note error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error creating control config note: {e}"}
+        return {"success": False, "error": utils.error_message("create control config note", e)}
 
 @mcp.tool()
 async def assit_list_control_config_notes(
@@ -1650,12 +1647,12 @@ async def assit_list_control_config_notes(
 
         if isinstance(output, str) or (isinstance(output, dict) and "error" in output):
             logger.error("list_control_config_notes error: {}\n".format(output))
-            return {"success": False, "error": "Failed to fetch control config notes"}
+            return {"success": False, "error": utils.error_message("list control config notes", output)}
         
         if isinstance(output, dict):
             if "Message" in output:
                 logger.error("list_control_config_notes error: {}\n".format(output))
-                return {"success": False, "error": output}
+                return {"success": False, "error": utils.error_message("list control config notes", output)}
             
             items = output.get("items", [])
             if not isinstance(items, list):
@@ -1675,12 +1672,12 @@ async def assit_list_control_config_notes(
             return {"success": True, "notes": abstracted_items, "totalCount": len(abstracted_items)}
         
         logger.error("list_control_config_notes error: Unexpected response type: {}\n".format(type(output)))
-        return {"success": False, "error": f"Unexpected response type: {output}"}
+        return {"success": False, "error": utils.error_message("list control config notes", output)}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_control_config_notes error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error listing control config notes: {e}"}
+        return {"success": False, "error": utils.error_message("list control config notes", e)}
 
 @mcp.tool()
 async def assit_update_control_config_note(
@@ -1777,8 +1774,8 @@ async def assit_update_control_config_note(
             ctx=ctx
         )
 
-        if resp_raw.status_code == 502:
-            return {"success": False, "error": error_constants.ERROR_BAD_GATEWAY}
+        if isinstance(resp_raw, str):
+            return {"success": False, "error": utils.error_message("update control config note", resp_raw)}
         
         if resp_raw.status_code == 204:
             logger.info(f"update_control_config_note: Successfully updated note with status 204\n")
@@ -1801,16 +1798,16 @@ async def assit_update_control_config_note(
             # Check for error fields in response
             if isinstance(error_resp, dict):
                 if "Message" in error_resp:
-                    return {"success": False, "error": error_resp}
+                    return {"success": False, "error": utils.error_message("update control config note", error_resp)}
                 if "error" in error_resp:
-                    return {"success": False, "error": error_resp.get("error")}
+                    return {"success": False, "error": utils.error_message("update control config note", error_resp)}
 
-            return {"success": False, "error": f"Failed to update note: HTTP {resp_raw.status_code}"}
+            return {"success": False, "error": utils.error_message("update the note", {"statusCode": resp_raw.status_code})}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("update_control_config_note error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error updating control config note: {e}"}
+        return {"success": False, "error": utils.error_message("update control config note", e)}
     
 @mcp.tool()
 async def assit_fetch_rule_readme(name: str, ctx: Context | None = None) -> workflow_vo.RuleReadmeResponseVO:
@@ -1840,7 +1837,7 @@ async def assit_fetch_rule_readme(name: str, ctx: Context | None = None) -> work
         
         if isinstance(output, str) or "error" in output:
             logger.error("rule readme error: {}\n".format(output))
-            return workflow_vo.RuleReadmeResponseVO(error="Facing internal error")
+            return workflow_vo.RuleReadmeResponseVO(error=utils.error_message("fetch the rule README", output))
         
         if not output.get("items") or len(output["items"]) == 0:
             logger.warning(f"No rule found with name: {name}")
@@ -1890,7 +1887,7 @@ async def assit_fetch_rule_readme(name: str, ctx: Context | None = None) -> work
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_rule_readme error: {}\n".format(e))
-        return workflow_vo.RuleReadmeResponseVO(error="Facing internal error")
+        return workflow_vo.RuleReadmeResponseVO(error=utils.error_message("fetch the rule README", e))
 
 @mcp.tool()
 async def assit_validate_sql_query(
@@ -1991,7 +1988,7 @@ async def assit_validate_sql_query(
 
                 if isinstance(fetch_output, str) or (isinstance(fetch_output, dict) and "error" in fetch_output):
                     logger.error(f"validate_sql_query error fetching evidence data for ID '{evidence_id}': {fetch_output}\n")
-                    return {"success": False, "error": f"Failed to fetch evidence data for ID '{evidence_id}'"}
+                    return {"success": False, "error": utils.error_message(f"fetch the data of evidence '{evidence_id}'", fetch_output)}
 
                 if isinstance(fetch_output, dict) and fetch_output.get("Message") == "CANNOT_FIND_THE_FILE":
                     return {"success": False, "error": f"No evidence data file found for ID '{evidence_id}'"}
@@ -2053,17 +2050,17 @@ async def assit_validate_sql_query(
         # Handle error response
         if isinstance(resp, str):
             logger.error("validate_sql_query error: {}\n".format(resp))
-            return {"success": False, "error": resp}
+            return {"success": False, "error": utils.error_message("validate SQL query", resp)}
         
         if isinstance(resp, dict):
             # Check for error fields
             if "Message" in resp:
                 logger.error("validate_sql_query error: {}\n".format(resp))
-                return {"success": False, "error": resp}
+                return {"success": False, "error": utils.error_message("validate SQL query", resp)}
             
             if "error" in resp:
                 logger.error("validate_sql_query error: {}\n".format(resp.get("error")))
-                return {"success": False, "error": resp.get("error")}
+                return {"success": False, "error": utils.error_message("validate SQL query", resp)}
             
 
             data_block = resp.get("data")
@@ -2084,12 +2081,12 @@ async def assit_validate_sql_query(
         
         # Fallback: wrap unexpected response type
         logger.error("validate_sql_query error: Unexpected response type: {}\n".format(type(resp)))
-        return {"success": False, "error": f"Unexpected response type: {resp}"}
+        return {"success": False, "error": utils.error_message("validate SQL query", resp)}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("validate_sql_query error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error validating SQL query: {e}"}
+        return {"success": False, "error": utils.error_message("validate SQL query", e)}
 
 # @mcp.tool()
 async def assit_fetch_sql_query_feedback(
@@ -2212,7 +2209,7 @@ async def assit_fetch_sql_query_feedback(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("validate_sql_query error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error validating SQL query: {e}"}
+        return {"success": False, "error": utils.error_message("fetch SQL query feedback", e)}
 
 
 @mcp.tool()
@@ -2289,16 +2286,16 @@ async def assit_mark_control_ready_for_execution(
 
         if isinstance(resp, str):
             logger.error("mark_control_ready_for_execution error: {}\n".format(resp))
-            return {"success": False, "error": resp}
+            return {"success": False, "error": utils.error_message("mark the control ready for execution", resp)}
 
         if isinstance(resp, dict):
             if "Message" in resp:
                 logger.error("mark_control_ready_for_execution error: {}\n".format(resp))
-                return {"success": False, "error": resp}
+                return {"success": False, "error": utils.error_message("mark the control ready for execution", resp)}
 
             if "error" in resp:
                 logger.error("mark_control_ready_for_execution error: {}\n".format(resp.get("error")))
-                return {"success": False, "error": resp.get("error")}
+                return {"success": False, "error": utils.error_message("mark the control ready for execution", resp)}
 
             logger.info("mark_control_ready_for_execution: Control marked ready for execution\n")
             return {
@@ -2308,12 +2305,12 @@ async def assit_mark_control_ready_for_execution(
             }
 
         logger.error("mark_control_ready_for_execution error: Unexpected response type: {}\n".format(type(resp)))
-        return {"success": False, "error": f"Unexpected response type: {resp}"}
+        return {"success": False, "error": utils.error_message("mark the control ready for execution", resp)}
 
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("mark_control_ready_for_execution error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error marking control ready: {e}"}
+        return {"success": False, "error": utils.error_message("mark the control ready for execution", e)}
     
 
 # @mcp.tool()
@@ -2471,7 +2468,7 @@ async def assit_get_context_tables(controlId: str, ctx: Context | None = None) -
             logger.error(f"Entity hierarchy fetch failed: {entity_hierarchy_resp}\n")
             return {
                 "success": False,
-                "error": "Failed to fetch entity hierarchy"
+                "error": utils.error_message("get context tables", None)
             }
 
         if isinstance(entity_hierarchy_resp, dict) and "entitiesTable" in entity_hierarchy_resp:
@@ -2502,7 +2499,7 @@ async def assit_get_context_tables(controlId: str, ctx: Context | None = None) -
             logger.error(f"Control fetch failed: {control_resp}\n")
             return {
                 "success": False,
-                "error": "Failed to fetch control"
+                "error": utils.error_message("get context tables", None)
             }
 
         if not control_resp:
@@ -2592,7 +2589,7 @@ async def assit_get_context_tables(controlId: str, ctx: Context | None = None) -
         logger.error(traceback.format_exc())
         return {
             "success": False,
-            "error": f"Unexpected error fetching context tables: {e}"
+            "error": utils.error_message("get context tables", e)
         }
 
 @mcp.tool()
@@ -2700,11 +2697,11 @@ async def assit_create_control_config(
 
         if isinstance(resp, str):
             logger.error(f"create_control_config error: {resp}\n")
-            return {"success": False, "error": resp}
+            return {"success": False, "error": utils.error_message("create control config", resp)}
 
         if isinstance(resp, dict):
             if "id" not in resp:
-                return {"success": False, "error": f"Unexpected response: {resp}"}
+                return {"success": False, "error": utils.error_message("create control config", resp)}
             result = {
                 "assessment_id": resp.get("id")
             }
@@ -2723,7 +2720,7 @@ async def assit_create_control_config(
         logger.error("create_control_config error: {}\n".format(e))
         return {
             "success": False,
-            "error": f"Unexpected error while adding custom control: {e}"
+            "error": utils.error_message("create control config", e)
         }
     
 
@@ -2810,8 +2807,8 @@ async def assit_update_control_config_contexts(
             ctx=ctx
         )
 
-        if resp_raw.status_code == 502:
-            return {"success": False, "error": error_constants.ERROR_BAD_GATEWAY}
+        if isinstance(resp_raw, str):
+            return {"success": False, "error": utils.error_message("update control config contexts", resp_raw)}
 
         if resp_raw.status_code == 204:
             logger.info(
@@ -2840,20 +2837,20 @@ async def assit_update_control_config_contexts(
 
         if isinstance(error_resp, dict):
             if "Message" in error_resp:
-                return {"success": False, "error": error_resp}
+                return {"success": False, "error": utils.error_message("update control config contexts", error_resp)}
             if "error" in error_resp:
-                return {"success": False, "error": error_resp.get("error")}
+                return {"success": False, "error": utils.error_message("update control config contexts", error_resp)}
 
         return {
             "success": False,
-            "error": f"Failed to update control config contexts: HTTP {resp_raw.status_code}"
+            "error": utils.error_message("update control config contexts", {"statusCode": resp_raw.status_code})
         }
 
     except Exception as e:
         logger.error(traceback.format_exc())
         return {
             "success": False,
-            "error": f"Unexpected error while updating control contexts: {e}"
+            "error": utils.error_message("update control config contexts", e)
         }
 
 
@@ -2960,7 +2957,7 @@ async def assit_create_filtered_evidence(
 
         rule_id = publish_resp.get("ruleId") if isinstance(publish_resp, dict) else None
         if not rule_id:
-            err = {"success": False, "error": f"Rule published but ruleId not returned in response: {publish_resp}"}
+            err = {"success": False, "error": f"Rule '{created_rule_name}' was published, but ComplianceCow returned no rule ID. Check the rule with fetch_cc_rule_by_name before retrying."}
             logger.error(f"create_filtered_evidence step 5 failed: {err}")
             return err
 
@@ -2984,7 +2981,7 @@ async def assit_create_filtered_evidence(
         logger.error(traceback.format_exc())
         err = {
             "success": False,
-            "error": f"Unexpected error while creating assistant rule: {e}"
+            "error": utils.error_message("create filtered evidence", e)
         }
         logger.error(f"create_filtered_evidence exception: {err}")
         return err
@@ -3112,7 +3109,7 @@ async def assit_update_filtered_evidence(
 
         rule_id = publish_resp.get("ruleId") if isinstance(publish_resp, dict) else None
         if not rule_id:
-            err = {"success": False, "error": f"Rule published but ruleId not returned in response: {publish_resp}"}
+            err = {"success": False, "error": f"Rule '{updated_rule_name}' was published, but ComplianceCow returned no rule ID. Check the rule with fetch_cc_rule_by_name before retrying."}
             logger.error(f"update_filtered_evidence step 5 failed: {err}")
             return err
 
@@ -3136,7 +3133,7 @@ async def assit_update_filtered_evidence(
         logger.error(traceback.format_exc())
         err = {
             "success": False,
-            "error": f"Unexpected error while updating assistant rule: {e}"
+            "error": utils.error_message("update filtered evidence", e)
         }
         return err
 
@@ -3252,7 +3249,7 @@ async def assit_get_sample_data_for_filtered_evidences(
         logger.error(traceback.format_exc())
         err = {
             "success": False,
-            "error": f"Unexpected error while fetching sample data: {e}"
+            "error": utils.error_message("get sample data for filtered evidences", e)
         }
         logger.error(f"get_sample_data_for_filtered_evidences exception: {err}")
         return err

@@ -45,8 +45,9 @@ async def audit_list_all_assessment_categories(ctx: Context | None = None) -> as
         logger.debug("categories: {}\n".format(category_list))
         return assessmentvo.CategoryListV2VO(categories=category_list)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("list_all_assessment_categories error: {}\n".format(e))
-        return assessmentvo.CategoryListV2VO(error=utils.build_structured_error(f"Unexpected error: {e}", "assessments:list_all_assessment_categories"))
+        return assessmentvo.CategoryListV2VO(error=utils.build_structured_error(utils.error_message("list the assessment categories", e), "assessments:list_all_assessment_categories"))
 
 @mcp.tool(annotations=utils.tool_annotations("List Assessments",read_only=True))
 async def audit_list_all_assessments(categoryId: str = "", categoryName: str = "", assessmentName: str = "", ctx: Context | None = None) -> assessmentvo.AssessmentListVO:
@@ -102,8 +103,9 @@ async def audit_list_all_assessments(categoryId: str = "", categoryName: str = "
 
         return assessmentvo.AssessmentListVO(assessments=assessments)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("list_assessments error: {}\n".format(e))
-        return assessmentvo.AssessmentListVO(error=utils.build_structured_error(f"Unexpected error: {e}", "assessments:list_assessments"))
+        return assessmentvo.AssessmentListVO(error=utils.build_structured_error(utils.error_message("list the assessments", e), "assessments:list_assessments"))
 
 @mcp.tool(annotations=utils.tool_annotations("List Assessment Control Configs",read_only=True))
 async def audit_list_assessment_control_configs( assessmentId: str, ctx: Context | None = None) -> assessmentvo.AssessmentControlConfigListResponseVO:
@@ -213,7 +215,7 @@ async def audit_list_assessment_control_configs( assessmentId: str, ctx: Context
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_assessment_control_configs error: {}\n".format(e))
-        return assessmentvo.AssessmentControlConfigListResponseVO(success=False, error=utils.build_structured_error(f"Unexpected error listing assessment controls: {e}", "list_assessment_control_configs"))
+        return assessmentvo.AssessmentControlConfigListResponseVO(success=False, error=utils.build_structured_error(utils.error_message("list assessment control configs", e), "list_assessment_control_configs"))
 
 
 @mcp.tool(annotations=utils.tool_annotations("Fetch Assessment Runs",read_only=True))
@@ -299,8 +301,9 @@ async def audit_fetch_assessment_runs(id: str, page: int=1, pageSize: int=0, ctx
         return assessmentrunvo.AssessmentRunListV2VO(assessmentRuns=assessmentRuns)
     
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_assessment_runs error: {}\n".format(e))
-        return assessmentrunvo.AssessmentRunListV2VO(error=utils.build_structured_error(f"Unexpected error: {e}", "assessments:fetch_assessment_runs"))
+        return assessmentrunvo.AssessmentRunListV2VO(error=utils.build_structured_error(utils.error_message("fetch assessment runs", e), "assessments:fetch_assessment_runs"))
 
 
 @mcp.tool(annotations=utils.tool_annotations("Fetch Assessment Run Details",read_only=True))
@@ -356,8 +359,9 @@ async def audit_fetch_assessment_run_details(id: str, ctx: Context | None = None
                 
         return assessmentrunvo.ControlListV2VO(controls=controls)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_assessment_run_details error: {}\n".format(e))
-        return assessmentrunvo.ControlListV2VO(error=utils.build_structured_error(f"Unexpected error: {e}", "assessments:fetch_assessment_run_details"))
+        return assessmentrunvo.ControlListV2VO(error=utils.build_structured_error(utils.error_message("fetch assessment run details", e), "assessments:fetch_assessment_run_details"))
 
 
 @mcp.tool(annotations=utils.tool_annotations("Fetch Assessment Run Leaf Control Evidence",read_only=True))
@@ -392,8 +396,9 @@ async def audit_fetch_assessment_run_leaf_control_evidence(id: str, ctx: Context
                 
         return assessmentrunvo.ControlEvidenceListV2VO(evidences=controlEvidences)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_assessment_run_leaf_control_evidence error: {}\n".format(e))
-        return assessmentrunvo.ControlEvidenceListV2VO(error=utils.build_structured_error(f"Unexpected error: {e}", "assessments:fetch_assessment_run_leaf_control_evidence"))
+        return assessmentrunvo.ControlEvidenceListV2VO(error=utils.build_structured_error(utils.error_message("fetch assessment run leaf control evidence", e), "assessments:fetch_assessment_run_leaf_control_evidence"))
 
 
 @mcp.tool(annotations=utils.tool_annotations("Fetch Evidence Records", read_only=True))
@@ -554,13 +559,14 @@ async def audit_fetch_evidence_records(
         return recordList
 
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error(
             "fetch_evidence_records error: {}\n".format(e)
         )
 
         return assessmentrunvo.RecordListV2VO(
             error=utils.build_structured_error(
-                f"Unexpected error: {e}",
+                utils.error_message("fetch evidence records", e),
                 "assessments:fetch_evidence_records"
             )
         )
@@ -595,7 +601,7 @@ async def audit_list_audit_events(
         return {
             "success": False,
             "error": utils.build_structured_error(
-                f"Unexpected error listing audit events: {e}",
+                utils.error_message("list audit events", e),
                 "audit:list_audit_events",
             ),
         }
@@ -692,8 +698,8 @@ async def audit_create_control_config_note(
             ctx=ctx
         )
 
-        if resp_raw.status_code == 502:
-            return {"success": False, "error": error_constants.ERROR_BAD_GATEWAY}
+        if isinstance(resp_raw, str):
+            return {"success": False, "error": utils.error_message("create control config note", resp_raw)}
         
         
         if resp_raw.status_code == 201:
@@ -729,16 +735,16 @@ async def audit_create_control_config_note(
             # Check for error fields in response
             if isinstance(error_resp, dict):
                 if "Message" in error_resp:
-                    return {"success": False, "error": error_resp}
+                    return {"success": False, "error": utils.error_message("create control config note", error_resp)}
                 if "error" in error_resp:
-                    return {"success": False, "error": error_resp.get("error")}
+                    return {"success": False, "error": utils.error_message("create control config note", error_resp)}
 
-            return {"success": False, "error": f"Failed to create note: HTTP {resp_raw.status_code}"}
+            return {"success": False, "error": utils.error_message("create the note", {"statusCode": resp_raw.status_code})}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("create_control_config_note error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error creating control config note: {e}"}
+        return {"success": False, "error": utils.error_message("create control config note", e)}
 
 
 @mcp.tool(annotations=utils.tool_annotations("Create Control Run Note", read_only=False))
@@ -841,13 +847,13 @@ async def audit_create_control_run_note(
         
         return {
                 "success": False,
-                "error": resp,
+                "error": utils.error_message("create control run note", resp),
             }
 
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("audit_create_control_run_note error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error creating control run note: {e}"}
+        return {"success": False, "error": utils.error_message("create control run note", e)}
 
 
 @mcp.tool(annotations=utils.tool_annotations("Fetch Users By Ids", read_only=True))
@@ -874,6 +880,7 @@ async def audit_get_uses_by_ids(userIds:list, ctx: Context | None = None):
                 
         return auditvo.UserListVO(Users=users)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("audit_get_user_name_by_id error: {}\n".format(e))
-        return auditvo.UserListVO(error=utils.build_structured_error(f"Unexpected error: {e}", "audit_get_user_name_by_id"))
+        return auditvo.UserListVO(error=utils.build_structured_error(utils.error_message("get users by IDs", e), "audit_get_user_name_by_id"))
 

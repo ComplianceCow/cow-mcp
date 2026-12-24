@@ -153,7 +153,7 @@ async def verify(assessment_id: str, run_id: str | None, name: str, wait_seconds
         result = _json(await a["run"]())
         run_id = ((result or {}).get("data") or {}).get("runId") if result and result.get("success") else None
         if not run_id:
-            return {"success": False, "error": f"The run could not be started: {result}"}
+            return {"success": False, "error": (result or {}).get("error") or "The run could not be started: ComplianceCow returned no run ID."}
         started = True
 
     async def status_of() -> str | None:

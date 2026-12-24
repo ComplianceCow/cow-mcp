@@ -16,7 +16,6 @@ from urllib.parse import urlparse
 import mcptypes.rule_type as vo
 from constants import constants
 from mcpconfig.config import mcp
-from mcptypes import exception
 from mcptypes.rule_type import TaskVO
 from utils import assistant as assistant_utils, rule, wsutils
 from utils.debug import logger
@@ -166,12 +165,11 @@ if constants.ENABLE_CCOW_API_TOOLS:
             try:
                 task_response = rule.fetch_rules_and_tasks_suggestions(query=summary_string, identifierType="tasks", ctx=ctx)
                 if not task_response:
-                    return {"error": f"No task found that matches the specified requirements."}
+                    return {"error": "No task matches the given requirements. Describe the requirement differently or with more detail."}
                 return task_response
             except Exception as e:
-                return {
-                    "error": f"An error occurred while retrieving the task with the specified details: {e}"
-                }
+                logger.error(traceback.format_exc())
+                return {"error": utils.error_message("search for matching tasks", e)}
         
         
 
@@ -228,14 +226,13 @@ if constants.ENABLE_CCOW_API_TOOLS:
             response = rule.create_support_ticket_api(request_body, ctx)
             
             if not response:
-                return {"error": "Failed to create support ticket with the specified details."}
+                return {"error": "Could not create the support ticket: ComplianceCow returned no response. Retry after some time."}
 
             return response
 
         except Exception as e:
-            return {
-                "error": f"An error occurred while creating the support ticket: {e}"
-            }
+            logger.error(traceback.format_exc())
+            return {"error": utils.error_message("create the support ticket", e)}
     
     @mcp.tool()
     def get_applications_for_tag( tag_name: str, additional_tags: dict[str, list[str]] | None = None, ctx: Context | None = None ) -> dict[str, Any]: 
@@ -339,12 +336,13 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 }
 
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
                 "success": False, 
                 "tag_name": tag_name,
                 "applications": [],
                 "count": 0,
-                "message": f"Error occurred while fetching applications for tag '{tag_name}': {e}"
+                "error": utils.error_message(f"fetch applications for tag '{tag_name}'", e),
             }
 
     @mcp.tool()
@@ -470,25 +468,31 @@ if constants.ENABLE_CCOW_API_TOOLS:
                         error = utils.handle_error_response(target_resp, "attach_rule_to_control:create_evidence_template")
                         if error:
                             logger.error("attach_rule_to_control create_evidence_template: {}\n".format(error))
-                            
-                
+                            return {
+                                **result,
+                                "success": False,
+                                "evidence_template_created": False,
+                                "error": f"Rule '{rule_id}' was attached to control '{control_id}', but evidence template '{evidence_name}' could not be created: {utils.error_reason(target_resp)}.",
+                                "message": "The rule attachment was kept. Create the evidence template again before relying on it.",
+                            }
+                        result["evidence_template_created"] = True
+
                 return result
             else:
                 return {
                     "success": False,
                     "rule_id": rule_id,
                     "assessment_name": assessment_name,
-                    "error": response.get("error", "Failed to attach rule to control"),
-                    "message": f"Failed to attach rule '{rule_id}' to control '{control_id}'"
+                    "error": response.get("error") or f"Could not attach rule '{rule_id}' to control '{control_id}'.",
                 }
                 
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
                 "success": False,
-                "rule_name": rule_id,
+                "rule_id": rule_id,
                 "assessment_name": assessment_name,
-                "error": f"Failed to attach rule to control: {str(e)}",
-                "message": f"Error occurred while attaching rule to control"
+                "error": utils.error_message(f"attach rule '{rule_id}' to control '{control_id}'", e),
             }
 
     @mcp.tool()
@@ -508,20 +512,25 @@ if constants.ENABLE_CCOW_API_TOOLS:
             rule_response = rule.fetch_cc_rule_by_id(rule_id, ctx)
             logger.debug(f"fetch_cc_rule_by_id: rule_output: {rule_response}\n")
 
-            if len(rule_response) == 0:
+            if isinstance(rule_response, dict) and rule_response.get("error"):
+                return {"success": False, "rule_id": rule_id, "error": rule_response["error"]}
+
+            if not rule_response:
                 return {
                     "success": False,
                     "rule_id": rule_id,
-                    "error": f"Rule '{rule_id}' not found in ComplianceCow. This means the rule is not published or does not exist in ComplianceCow.",
+                    "error": f"Rule '{rule_id}' was not found in ComplianceCow: it does not exist or is not published.",
                     "next_actions": ["publish_rule", "cancel"]
                 }
 
-            return rule_response
+            # Existing rule: add uiUrl / uiLink (built from the rule's catalog field).
+            return rule.with_rule_ui_link(rule_response, rule_id)
                 
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
                 "success": False,
-                "error": f"Failed to fetch rule with id '{rule_id}': {str(e)}",
+                "error": utils.error_message(f"fetch rule '{rule_id}'", e),
                 "rule_id": rule_id
             }
 
@@ -570,19 +579,22 @@ if constants.ENABLE_CCOW_API_TOOLS:
                     "success": True,
                     "rule_name": rule_name,
                     "rule_structure": response["items"][0],
-                    "message": f"Catalog rule '{rule_name}' retrieved successfully"
+                    "message": f"Catalog rule '{rule_name}' retrieved successfully",
+                    # Existing rule: link chosen by the rule's own `catalog` field (global / local).
+                    **utils.ui_fields(rule_name, utils.get_rule_ui_url(rule_name, response["items"][0].get("catalog")))
                 }
 
             return {
                 "success": False,
                 "rule_name": rule_name,
-                "error": f"Catalog rule '{rule_name}' not found"
+                "error": f"Catalog rule '{rule_name}' was not found. Check the exact rule name."
             }
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
                 "success": False,
                 "rule_name": rule_name,
-                "error": f"Failed to fetch catalog rule '{rule_name}': {e}"
+                "error": utils.error_message(f"fetch catalog rule '{rule_name}'", e)
             }
 
     @mcp.tool()
@@ -602,20 +614,25 @@ if constants.ENABLE_CCOW_API_TOOLS:
             rule_response = rule.fetch_cc_rule_by_name(rule_name, ctx)
             logger.info(f"fetch_cc_rule_by_name: rule_output: {rule_response}\n")
 
-            if len(rule_response) == 0:
+            if isinstance(rule_response, dict) and rule_response.get("error"):
+                return {"success": False, "rule_name": rule_name, "error": rule_response["error"]}
+
+            if not rule_response:
                 return {
                     "success": False,
                     "rule_name": rule_name,
-                    "error": f"Rule '{rule_name}' not found in ComplianceCow. This means the rule is not published or does not exist in ComplianceCow.",
+                    "error": f"Rule '{rule_name}' was not found in ComplianceCow: it does not exist or is not published.",
                     "next_actions": ["publish_rule", "cancel"]
                 }
 
-            return rule_response
+            # Existing rule: add uiUrl / uiLink (built from the rule's catalog field).
+            return rule.with_rule_ui_link(rule_response, rule_name)
                 
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
                 "success": False,
-                "error": f"Failed to fetch rule with id '{rule_name}': {str(e)}",
+                "error": utils.error_message(f"fetch rule '{rule_name}'", e),
                 "rule_name": rule_name
             }
     
@@ -743,8 +760,10 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 header=headers
             )
 
-            base_host = constants.host.rstrip("/api") if hasattr(constants, "host") and isinstance(constants.host, str) else getattr(constants, "host", "")
-            ui_url = f"{base_host}/ui/rules-workflow" if base_host else ""
+            # Shared helpers (the old inline `host.rstrip("/api")` stripped characters, not the suffix).
+            # Link straight to the published rule; the Rules Dashboard stays available as a secondary link.
+            ui_url = utils.get_rule_ui_url(rule_name, "localcatalog")
+            dashboard_url = utils.get_rules_dashboard_ui_url()
 
             logger.debug(f"publish_rule: publish_resp: {publish_resp}\n")
 
@@ -754,7 +773,8 @@ if constants.ENABLE_CCOW_API_TOOLS:
                     "published": True,
                     "rule_info": publish_resp.get("items"),
                     "message": f"Rule '{rule_name}' published successfully",
-                    "ui_display_message": f"View your published rule on the ComplianceCow Rules Dashboard → {ui_url}"
+                    **utils.ui_fields(rule_name, ui_url),  # standard keys uiUrl / uiLink
+                    "ui_display_message": f"View your published rule: {utils.markdown_link(rule_name, ui_url)} (all rules: {utils.markdown_link('Rules Dashboard', dashboard_url)})"
                 }
 
                 if publish_resp.get("ruleId"):
@@ -765,15 +785,16 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 return {
                     "success": False,
                     "published": False,
-                    "error": f"Rule '{rule_name}' failed to publish: {publish_resp}",
+                    "error": utils.error_message(f"publish rule '{rule_name}'", publish_resp),
                     "rule_info": []
                 }
 
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
                 "success": False,
                 "published": False,
-                "error": f"Failed to publish rule: {str(e)}",
+                "error": utils.error_message(f"publish rule '{rule_name}'", e),
                 "rule_info": []
             }
             
@@ -811,10 +832,17 @@ if constants.ENABLE_CCOW_API_TOOLS:
 
             assessments = rule.get_assessments(params, ctx)
             logger.debug("assessment_output: {}\n".format(assessments))
+            # get_assessments returns a bare list on success (an AssessmentListVO only on error).
+            # FastMCP rejects a bare list as structured output ("structured_content must be a
+            # dict or None"), which crashed the tool whenever no assessment matched ([]).
+            # Wrap the list so the tool always returns the AssessmentListVO it declares.
+            if isinstance(assessments, list):
+                return vo.AssessmentListVO(assessments=assessments)
             return assessments
 
-        except Exception:
-            return vo.AssessmentListVO(error="Facing internal error")
+        except Exception as e:
+            logger.error(traceback.format_exc())
+            return vo.AssessmentListVO(error=utils.error_message("fetch assessments", e))
 
     @mcp.tool()
     def fetch_leaf_controls_of_an_assessment(assessment_id: str = "", ctx: Context | None = None) -> Any:
@@ -851,9 +879,10 @@ if constants.ENABLE_CCOW_API_TOOLS:
             if isinstance(leaf_controls, list):
                 return leaf_controls
             else:
-                return {"error": "Failed to fetch leaf controls"}
+                return {"error": utils.error_message(f"fetch the leaf controls of assessment '{assessment_id}'", leaf_controls)}
         except Exception as e:
-            return  {"error": "Failed to fetch leaf controls"}
+            logger.error(traceback.format_exc())
+            return {"error": utils.error_message(f"fetch the leaf controls of assessment '{assessment_id}'", e)}
 
         
     @mcp.tool()
@@ -892,8 +921,16 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 "is_leaf_control":True
             }
             
-            assessments = rule.get_assessments(assessment_params)
+            assessments = rule.get_assessments(assessment_params, ctx)
             logger.debug("assessment_output_for_control_checking: {}\n".format(assessments))
+
+            if not isinstance(assessments, list):
+                return {
+                    "success": False,
+                    "assessment_name": assessment_name,
+                    "control_alias": control_alias,
+                    "error": utils.error_message(f"fetch assessment '{assessment_name}'", getattr(assessments, "error", None) or assessments),
+                }
 
             if len(assessments) == 0:
                 return {"error":f"The requested assessment named {assessment_name} was not found."}
@@ -911,7 +948,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             leaf_controls = rule.get_assessment_controls(control_params, ctx)
 
             if not leaf_controls or not isinstance(leaf_controls, list):
-                return {"error": f"No leaf controls found for assessment '{assessment_name}'."}
+                return {"error": f"Assessment '{assessment_name}' has no leaf controls."}
             logger.debug(f"leaf_controls_output: {leaf_controls}\n")
 
             for control in leaf_controls:
@@ -947,12 +984,12 @@ if constants.ENABLE_CCOW_API_TOOLS:
             }
                     
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
                 "success": False,
                 "assessment_name": assessment_name,
                 "control_alias": control_alias,
-                "error": f"Failed to find control: {str(e)}",
-                "message": f"Error occurred while searching for the control **'{control_alias}'** in assessment **'{assessment_name}'**."
+                "error": utils.error_message(f"find control '{control_alias}' in assessment '{assessment_name}'", e),
             }
 
     @mcp.tool()
@@ -986,14 +1023,15 @@ if constants.ENABLE_CCOW_API_TOOLS:
             else:
                 return {
                     "success": False,
-                    "error": "No application details found",
+                    "error": "None of the given applications were found in ComplianceCow.",
                     "app_info": []
                 }
 
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
                 "success": False,
-                "error": f"Failed to fetch application information: {str(e)}",
+                "error": utils.error_message("check the publish status of the applications", e),
                 "app_info": []
             }
 
@@ -1047,10 +1085,11 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 }
 
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
                 "success": False,
                 "published": False,
-                "error": f"Failed to check rule publish status: {str(e)}",
+                "error": utils.error_message(f"check whether rule '{rule_name}' is published", e),
                 "rule_info": []
             }
 
@@ -1092,7 +1131,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
                     return {
                         "success": False,
                         "published": False,
-                        "error": f"Failed applications: {', '.join(failed_app_names)}",
+                        "error": f"Could not publish these applications for rule '{rule_name}': {', '.join(failed_app_names)}. See failed_apps for the reasons.",
                         "successful_apps": successful_apps,
                         "failed_apps": failed_apps,
                         "message": f"Some applications failed to publish for rule '{rule_name}'"
@@ -1109,16 +1148,17 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 return {
                     "success": False,
                     "published": False,
-                    "error": "No response received from publish endpoint",
+                    "error": f"Could not publish the applications for rule '{rule_name}': ComplianceCow returned no result. Check with check_applications_publish_status() before retrying.",
                     "successful_apps": [],
                     "failed_apps": []
                 }
 
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
                 "success": False,
                 "published": False,
-                "error": f"Failed to publish applications: {e}",
+                "error": utils.error_message(f"publish the applications for rule '{rule_name}'", e),
                 "successful_apps": [],
                 "failed_apps": []
             }
@@ -1222,16 +1262,16 @@ if constants.ENABLE_CCOW_API_TOOLS:
             # Handle error response
             if isinstance(output, str):
                 logger.error("list_assets error: {}\n".format(output))
-                return {"success": False, "error": output, "assets": []}
+                return {"success": False, "error": utils.error_message("list assets", output), "assets": []}
             
             if isinstance(output, dict):
                 if "Message" in output:
                     logger.error("list_assets error: {}\n".format(output))
-                    return {"success": False, "error": output, "assets": []}
+                    return {"success": False, "error": utils.error_message("list assets", output), "assets": []}
                 
                 if "error" in output:
                     logger.error("list_assets error: {}\n".format(output.get("error")))
-                    return {"success": False, "error": output.get("error", "Facing internal error"), "assets": []}
+                    return {"success": False, "error": utils.error_message("list assets", output), "assets": []}
             
             assets: list[vo.AssetVO] = []
             if isinstance(output, dict) and "items" in output:
@@ -1245,7 +1285,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error("list_assets error: {}\n".format(e))
-            return {"success": False, "error": f"Unexpected error listing assets: {e}", "assets": []}
+            return {"success": False, "error": utils.error_message("list assets", e), "assets": []}
 
 
     @mcp.tool()
@@ -1272,16 +1312,16 @@ if constants.ENABLE_CCOW_API_TOOLS:
             # Handle error response
             if isinstance(output, str):
                 logger.error("list_checks error: {}\n".format(output))
-                return {"success": False, "error": output, "checks": []}
+                return {"success": False, "error": utils.error_message(f"list the checks of asset {assetId}", output), "checks": []}
             
             if isinstance(output, dict):
                 if "Message" in output:
                     logger.error("list_checks error: {}\n".format(output))
-                    return {"success": False, "error": output, "checks": []}
+                    return {"success": False, "error": utils.error_message(f"list the checks of asset {assetId}", output), "checks": []}
                 
                 if "error" in output:
                     logger.error("list_checks error: {}\n".format(output.get("error")))
-                    return {"success": False, "error": output.get("error", "Facing internal error"), "checks": []}
+                    return {"success": False, "error": utils.error_message(f"list the checks of asset {assetId}", output), "checks": []}
             
             checks = []
             if isinstance(output, dict) and "items" in output:
@@ -1293,7 +1333,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error("list_checks error: {}\n".format(e))
-            return {"success": False, "error": f"Unexpected error listing checks: {e}", "checks": []}
+            return {"success": False, "error": utils.error_message(f"list the checks of asset {assetId}", e), "checks": []}
 
 
     @mcp.tool()
@@ -1337,16 +1377,16 @@ if constants.ENABLE_CCOW_API_TOOLS:
             
             if isinstance(output, str):
                 logger.error("get_asset_control_hierarchy error: {}\n".format(output))
-                return {"success": False, "error": output, "planControls": []}
+                return {"success": False, "error": utils.error_message(f"fetch the control hierarchy of asset {assetId}", output), "planControls": []}
             
             if isinstance(output, dict):
                 if "Message" in output:
                     logger.error("get_asset_control_hierarchy error: {}\n".format(output))
-                    return {"success": False, "error": output, "planControls": []}
+                    return {"success": False, "error": utils.error_message(f"fetch the control hierarchy of asset {assetId}", output), "planControls": []}
                 
                 if "error" in output:
                     logger.error("get_asset_control_hierarchy error: {}\n".format(output.get("error")))
-                    return {"success": False, "error": output.get("error", "Facing internal error"), "planControls": []}
+                    return {"success": False, "error": utils.error_message(f"fetch the control hierarchy of asset {assetId}", output), "planControls": []}
             
             plan_controls = []
             if isinstance(output, dict) and "planControls" in output and isinstance(output["planControls"], list):
@@ -1359,7 +1399,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error("get_asset_control_hierarchy error: {}\n".format(e))
-            return {"success": False, "error": f"Unexpected error getting asset control hierarchy: {e}", "planControls": []}
+            return {"success": False, "error": utils.error_message(f"fetch the control hierarchy of asset {assetId}", e), "planControls": []}
 
 
     @mcp.tool()
@@ -1393,16 +1433,16 @@ if constants.ENABLE_CCOW_API_TOOLS:
 
             if isinstance(output, str):
                 logger.error("add_check_to_asset error: {}\n".format(output))
-                return {"success": False, "error": output}
+                return {"success": False, "error": utils.error_message(f"add check '{checkName}' to asset {assetId}", output)}
             
             if isinstance(output, dict):
                 if "Message" in output:
                     logger.error("add_check_to_asset error: {}\n".format(output))
-                    return {"success": False, "error": output}
+                    return {"success": False, "error": utils.error_message(f"add check '{checkName}' to asset {assetId}", output)}
                 
                 if "error" in output:
                     logger.error("add_check_to_asset error: {}\n".format(output.get("error")))
-                    return {"success": False, "error": output.get("error")}
+                    return {"success": False, "error": utils.error_message(f"add check '{checkName}' to asset {assetId}", output)}
             
             controlId = output.get("id","")
 
@@ -1410,7 +1450,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error("add_check_to_asset error: {}\n".format(e))
-            return {"success": False, "error": f"Unexpected error adding check to asset: {e}"}
+            return {"success": False, "error": utils.error_message(f"add check '{checkName}' to asset {assetId}", e)}
 
 
     @mcp.tool()
@@ -1479,16 +1519,16 @@ if constants.ENABLE_CCOW_API_TOOLS:
             # Handle error response
             if isinstance(output, str):
                 logger.error("create_asset error: {}\n".format(output))
-                return {"success": False, "error": output}
+                return {"success": False, "error": utils.error_message(f"create asset '{assetName}'", output)}
             
             if isinstance(output, dict):
                 if "Message" in output:
                     logger.error("create_asset error: {}\n".format(output))
-                    return {"success": False, "error": output}
+                    return {"success": False, "error": utils.error_message(f"create asset '{assetName}'", output)}
                 
                 if "error" in output:
                     logger.error("create_asset error: {}\n".format(output.get("error")))
-                    return {"success": False, "error": output.get("error")}
+                    return {"success": False, "error": utils.error_message(f"create asset '{assetName}'", output)}
 
             asset_id = output.get("id", "") if isinstance(output, dict) else ""
 
@@ -1496,30 +1536,34 @@ if constants.ENABLE_CCOW_API_TOOLS:
             control_id = ""
             check_id = ""
 
-            if asset_id:
-                assets_output = await utils.make_API_call_to_CCow_and_get_response(f"{constants.URL_PLANS}/{asset_id}", "GET", ctx=ctx)
-                logger.debug("created asset details: {}\n".format(json.dumps(assets_output) if isinstance(assets_output, dict) else assets_output))
+            if not asset_id:
+                logger.error("create_asset returned no asset ID: {}\n".format(output))
+                return {"success": False, "error": f"Could not confirm that asset '{assetName}' was created: ComplianceCow returned no asset ID. Check with check_asset_exist() before retrying."}
+
+            assets_output = await utils.make_API_call_to_CCow_and_get_response(f"{constants.URL_PLANS}/{asset_id}", "GET", ctx=ctx)
+            logger.debug("created asset details: {}\n".format(json.dumps(assets_output) if isinstance(assets_output, dict) else assets_output))
                 
-                # Handle error response for fetching asset details
-                if isinstance(assets_output, str):
-                    logger.error("create_asset error while fetching created asset details: {}\n".format(assets_output))
-                elif isinstance(assets_output, dict):
-                    if "Message" in assets_output or "error" in assets_output:
-                        logger.error("create_asset error while fetching created asset details: {}\n".format(assets_output))
-                    else:
-                        plan_controls = assets_output.get("planControls", [])
-                        if plan_controls:
-                            parent_control = plan_controls[0]
-                            parent_control_id = parent_control.get("id", "")
+            # Handle error response for fetching asset details
+            if not isinstance(assets_output, dict) or "Message" in assets_output or "error" in assets_output:
+                logger.error("create_asset error while fetching created asset details: {}\n".format(assets_output))
+                return {
+                    "success": False,
+                    "assetId": asset_id,
+                    "error": f"Asset '{assetName}' was created with ID '{asset_id}', but its control and check IDs could not be read: {utils.error_reason(assets_output)}. Use get_asset_control_hierarchy() to read them; do not create the asset again.",
+                }
+            plan_controls = assets_output.get("planControls", [])
+            if plan_controls:
+                parent_control = plan_controls[0]
+                parent_control_id = parent_control.get("id", "")
 
-                            child_controls = parent_control.get("planControls", [])
-                            if child_controls:
-                                leaf_control = child_controls[0]
-                                control_id = leaf_control.get("id", "")
+                child_controls = parent_control.get("planControls", [])
+                if child_controls:
+                    leaf_control = child_controls[0]
+                    control_id = leaf_control.get("id", "")
 
-                                evidences = leaf_control.get("evidences", [])
-                                if evidences:
-                                    check_id = evidences[0].get("id", "")
+                    evidences = leaf_control.get("evidences", [])
+                    if evidences:
+                        check_id = evidences[0].get("id", "")
 
             response = {
                 "success": True,
@@ -1563,11 +1607,11 @@ if constants.ENABLE_CCOW_API_TOOLS:
 
             if isinstance(output, str):
                 logger.error(f"check_asset_exist error: {output}\n")
-                return {"success": False, "exists": False, "error": output}
+                return {"success": False, "exists": False, "error": utils.error_message(f"check whether asset '{assetName}' exists", output)}
 
             if isinstance(output, dict) and "error" in output:
                 logger.error(f"check_asset_exist error: {output.get('error')}\n")
-                return {"success": False, "exists": False, "error": output.get("error")}
+                return {"success": False, "exists": False, "error": utils.error_message(f"check whether asset '{assetName}' exists", output)}
 
             items = output.get("items", []) if isinstance(output, dict) else (output if isinstance(output, list) else [])
             for item in items:
@@ -1581,7 +1625,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
                             "id": asset_id,
                             "name": curr_name,
                             "message": f"Asset '{curr_name}' exists with ID '{asset_id}'.",
-                            "ui-url": f"{utils.get_assessment_details_ui_url(asset_id)}"
+                            **utils.ui_fields(curr_name, utils.get_assessment_details_ui_url(asset_id))  # standard keys uiUrl / uiLink (was "ui-url")
                         }
 
             return {
@@ -1594,7 +1638,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error(f"check_asset_exist error: {e}\n")
-            return {"success": False, "exists": False, "error": f"Unexpected error checking asset existence: {e}"}
+            return {"success": False, "exists": False, "error": utils.error_message(f"check whether asset '{assetName}' exists", e)}
 
     @mcp.tool(annotations=utils.tool_annotations("Create Asset", read_only=False))
     async def l1_create_asset(assetName: str,appScopeId: str | None = "", ctx: Context | None = None) -> dict[str, Any]:
@@ -1622,31 +1666,32 @@ if constants.ENABLE_CCOW_API_TOOLS:
 
             if isinstance(output, str):
                 logger.error(f"l1_create_asset error: {output}\n")
-                return {"success": False, "error": output}
+                return {"success": False, "error": utils.error_message(f"create asset '{assetName}'", output)}
 
             if isinstance(output, dict):
                 if "Message" in output:
                     logger.error(f"l1_create_asset error: {output}\n")
-                    return {"success": False, "error": output.get("Message")}
+                    return {"success": False, "error": utils.error_message(f"create asset '{assetName}'", output)}
                 if "error" in output:
                     logger.error(f"l1_create_asset error: {output.get('error')}\n")
-                    return {"success": False, "error": output.get("error")}
+                    return {"success": False, "error": utils.error_message(f"create asset '{assetName}'", output)}
 
             asset_id = output.get("id") if isinstance(output, dict) else None
             if not asset_id:
-                return {"success": False, "error": f"Failed to create asset: no ID returned in response: {output}"}
+                logger.error(f"l1_create_asset returned no asset ID: {output}\n")
+                return {"success": False, "error": f"Could not confirm that asset '{asset_name}' was created: ComplianceCow returned no asset ID. Check with check_asset_exist() before retrying."}
 
             return {
                 "success": True,
                 "id": asset_id,
                 "name": asset_name,
                 "message": f"Asset '{asset_name}' created successfully with ID '{asset_id}'.",
-                "ui-url": f"{utils.get_assessment_details_ui_url(asset_id)}"
+                **utils.ui_fields(asset_name, utils.get_assessment_details_ui_url(asset_id))  # standard keys uiUrl / uiLink (was "ui-url")
             }
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error(f"l1_create_asset error: {e}\n")
-            return {"success": False, "error": f"Unexpected error creating asset: {e}"}
+            return {"success": False, "error": utils.error_message(f"create asset '{assetName}'", e)}
 
     @mcp.tool(annotations=utils.tool_annotations("Check Control Exist", read_only=True))
     async def l1_check_control_exist(assetId: str, displayable: str, ctx: Context | None = None) -> dict[str, Any]:
@@ -1708,7 +1753,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error(f"l1_check_control_exist error: {e}\n")
-            return {"success": False, "exists": False, "error": f"Unexpected error checking control existence: {e}"}
+            return {"success": False, "exists": False, "error": utils.error_message(f"check whether control '{displayable}' exists in asset {assetId}", e)}
 
     @mcp.tool()
     async def l1_create_control(
@@ -1775,7 +1820,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
 
             target_id = target_resp.get("id") if isinstance(target_resp, dict) else None
             if not target_id:
-                return {"success": False, "error": f"Failed to create target control: {target_resp}"}
+                return {"success": False, "error": utils.error_message(f"create control '{displayable}' in asset {assetId}", target_resp)}
 
             return {
                 "success": True,
@@ -1788,7 +1833,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error(f"l1_create_control error: {e}\n")
-            return {"success": False, "error": f"Unexpected error creating control: {e}"}
+            return {"success": False, "error": utils.error_message(f"create control '{displayable}' in asset {assetId}", e)}
 
     @mcp.tool()
     async def l1_rule_exist_check(assetId: str, controlId: str, ctx: Context | None = None) -> dict[str, Any]:
@@ -1822,7 +1867,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
 
             ctrl_resp = await assistant_utils.get_control_details_api(control_id, ctx=ctx)
             if isinstance(ctrl_resp, str) or (isinstance(ctrl_resp, dict) and "error" in ctrl_resp):
-                return {"success": False, "exists": False, "error": f"Failed to retrieve control details for {control_id}: {ctrl_resp}"}
+                return {"success": False, "exists": False, "error": utils.error_message(f"check the rule attached to control {controlId}", ctrl_resp)}
 
             rule_id = ctrl_resp.get("ruleId") if isinstance(ctrl_resp, dict) else None
 
@@ -1860,7 +1905,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error(f"l1_rule_exist_check error: {e}\n")
-            return {"success": False, "exists": False, "error": f"Unexpected error checking rule existence: {e}"}
+            return {"success": False, "exists": False, "error": utils.error_message(f"check the rule attached to control {controlId}", e)}
 
     @mcp.tool()
     async def l1_link_control_to_l2_control(
@@ -1907,7 +1952,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error(f"l1_link_control_to_l2_control error: {e}\n")
-            return {"success": False, "error": f"Unexpected error linking control: {e}"}
+            return {"success": False, "error": utils.error_message("link the control to the assessment control", e)}
 
     @mcp.tool()
     async def check_l2_assessment_exist(assessmentName: str, ctx: Context | None = None) -> dict[str, Any]:
@@ -1940,11 +1985,11 @@ if constants.ENABLE_CCOW_API_TOOLS:
 
             if isinstance(output, str):
                 logger.error(f"check_l2_assessment_exist error: {output}\n")
-                return {"success": False, "exists": False, "error": output}
+                return {"success": False, "exists": False, "error": utils.error_message(f"check whether assessment '{assessmentName}' exists", output)}
 
             if isinstance(output, dict) and "error" in output:
                 logger.error(f"check_l2_assessment_exist error: {output.get('error')}\n")
-                return {"success": False, "exists": False, "error": output.get("error")}
+                return {"success": False, "exists": False, "error": utils.error_message(f"check whether assessment '{assessmentName}' exists", output)}
 
             items = output.get("items", []) if isinstance(output, dict) else (output if isinstance(output, list) else [])
 
@@ -1963,7 +2008,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
                             "name": curr_name,
                             "categoryName": item.get("categoryName"),
                             "message": f"L2 assessment '{curr_name}' exists with ID '{assessment_id}'.",
-                            "ui-url": f"{utils.get_assessment_details_ui_url(assessment_id)}"
+                            **utils.ui_fields(curr_name, utils.get_assessment_details_ui_url(assessment_id))  # standard keys uiUrl / uiLink (was "ui-url")
                         }
 
             # Fallback: fetch without name_contains filter in case backend filter behavior varies
@@ -1984,7 +2029,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
                                 "name": curr_name,
                                 "categoryName": item.get("categoryName"),
                                 "message": f"L2 assessment '{curr_name}' exists with ID '{assessment_id}'.",
-                                "ui-url": f"{utils.get_assessment_details_ui_url(assessment_id)}"
+                                **utils.ui_fields(curr_name, utils.get_assessment_details_ui_url(assessment_id))  # standard keys uiUrl / uiLink (was "ui-url")
                             }
 
             return {
@@ -1998,7 +2043,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error(f"check_l2_assessment_exist error: {e}\n")
-            return {"success": False, "exists": False, "error": f"Unexpected error checking L2 assessment existence: {e}"}
+            return {"success": False, "exists": False, "error": utils.error_message(f"check whether assessment '{assessmentName}' exists", e)}
 
     @mcp.tool()
     async def check_l2_control_exist(assessmentId: str, displayable: str, ctx: Context | None = None) -> dict[str, Any]:
@@ -2062,7 +2107,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error(f"check_l2_control_exist error: {e}\n")
-            return {"success": False, "exists": False, "error": f"Unexpected error checking L2 control existence: {e}"}
+            return {"success": False, "exists": False, "error": utils.error_message(f"check whether control '{displayable}' exists in assessment {assessmentId}", e)}
 
     @mcp.tool()
     async def check_control_link_exist(
@@ -2113,11 +2158,11 @@ if constants.ENABLE_CCOW_API_TOOLS:
             
             if isinstance(output, str):
                 logger.error(f"check_control_link_exist error: {output}\n")
-                return {"success": False, "exists": False, "error": output}
+                return {"success": False, "exists": False, "error": utils.error_message("check the control link", output)}
 
             if isinstance(output, dict) and "error" in output:
                 logger.error(f"check_control_link_exist error: {output.get('error')}\n")
-                return {"success": False, "exists": False, "error": output.get("error")}
+                return {"success": False, "exists": False, "error": utils.error_message("check the control link", output)}
 
             items = output.get("items", []) if isinstance(output, dict) else (output if isinstance(output, list) else [])
 
@@ -2147,7 +2192,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error(f"check_control_link_exist error: {e}\n")
-            return {"success": False, "exists": False, "error": f"Unexpected error checking control link existence: {e}"}
+            return {"success": False, "exists": False, "error": utils.error_message("check the control link", e)}
 
     @mcp.tool()
     async def schedule_asset_execution(assetId: str, runPrefixName: str, description: str, cronTab: str,controlPeriod: str,controlDuration: int, ctx: Context | None = None) -> dict:
@@ -2188,7 +2233,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             )
 
             if not assetId or not str(assetId).strip():
-                return {"success": False, "error": "assetId is mandatory and cannot be empty"}
+                return {"success": False, "error": "assetId is required and cannot be empty."}
 
             if not runPrefixName or not str(runPrefixName).strip():
                 return {
@@ -2278,18 +2323,18 @@ if constants.ENABLE_CCOW_API_TOOLS:
 
             if isinstance(output, str):
                 logger.error("schedule_asset_execution error: %s\n", output)
-                return {"success": False, "error": output}
+                return {"success": False, "error": utils.error_message(f"schedule runs of asset {assetId}", output)}
 
             if isinstance(output, dict):
                 if "Message" in output:
                     logger.error("schedule_asset_execution error: %s\n", output)
-                    return {"success": False, "error": output}
+                    return {"success": False, "error": utils.error_message(f"schedule runs of asset {assetId}", output)}
 
                 if "error" in output:
                     logger.error(
                         "schedule_asset_execution error: %s\n", output.get("error")
                     )
-                    return {"success": False, "error": output.get("error")}
+                    return {"success": False, "error": utils.error_message(f"schedule runs of asset {assetId}", output)}
 
             schedule_id = output.get("id", "") if isinstance(output, dict) else ""
 
@@ -2303,7 +2348,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             logger.error("schedule_asset_execution error: %s\n", e)
             return {
                 "success": False,
-                "error": f"Unexpected error scheduling asset execution: {e}",
+                "error": utils.error_message(f"schedule runs of asset {assetId}", e),
             }
 
     @mcp.tool()
@@ -2325,7 +2370,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             if not assetId or not str(assetId).strip():
                 return {
                     "success": False,
-                    "error": "assetId is mandatory and cannot be empty",
+                    "error": "assetId is required and cannot be empty.",
                 }
 
             payload = {
@@ -2340,14 +2385,14 @@ if constants.ENABLE_CCOW_API_TOOLS:
             )
 
             if isinstance(output, str):
-                return {"success": False, "error": output}
+                return {"success": False, "error": utils.error_message(f"list the schedules of asset {assetId}", output)}
 
             if isinstance(output, dict):
                 if "Message" in output:
-                    return {"success": False, "error": output}
+                    return {"success": False, "error": utils.error_message(f"list the schedules of asset {assetId}", output)}
 
                 if "error" in output:
-                    return {"success": False, "error": output.get("error")}
+                    return {"success": False, "error": utils.error_message(f"list the schedules of asset {assetId}", output)}
 
             items = output.get("items", [])
             filtered_items = []
@@ -2376,7 +2421,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             logger.error(traceback.format_exc())
             return {
                 "success": False,
-                "error": f"Unexpected error listing schedules: {e}",
+                "error": utils.error_message(f"list the schedules of asset {assetId}", e),
             }
 
 
@@ -2398,7 +2443,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             if not scheduleId or not str(scheduleId).strip():
                 return {
                     "success": False,
-                    "error": "scheduleId is mandatory and cannot be empty",
+                    "error": "scheduleId is required and cannot be empty.",
                 }
 
             url = f"{constants.URL_ASSESSMENT_SCHEDULE}/{str(scheduleId).strip()}"
@@ -2411,14 +2456,14 @@ if constants.ENABLE_CCOW_API_TOOLS:
             )
 
             if isinstance(output, str):
-                return {"success": False, "error": output}
+                return {"success": False, "error": utils.error_message(f"delete schedule {scheduleId}", output)}
 
             if isinstance(output, dict):
                 if "Message" in output:
-                    return {"success": False, "error": output}
+                    return {"success": False, "error": utils.error_message(f"delete schedule {scheduleId}", output)}
 
                 if "error" in output:
-                    return {"success": False, "error": output.get("error")}
+                    return {"success": False, "error": utils.error_message(f"delete schedule {scheduleId}", output)}
 
             return {
                 "success": True
@@ -2428,7 +2473,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             logger.error(traceback.format_exc())
             return {
                 "success": False,
-                "error": f"Unexpected error deleting schedule: {e}",
+                "error": utils.error_message(f"delete schedule {scheduleId}", e),
             }
 
     @mcp.tool()
@@ -2479,7 +2524,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
 
             if not controlName or not str(controlName).strip():
                 logger.error("suggest_control_config_citations error: control name is mandatory and cannot be empty\n")
-                return {"success": False, "error": "control name is mandatory and cannot be empty"}
+                return {"success": False, "error": "controlName is required and cannot be empty."}
             
             payload = {
                 "assessment_type": "asset",
@@ -2502,16 +2547,16 @@ if constants.ENABLE_CCOW_API_TOOLS:
             
             if isinstance(resp, str):
                 logger.error("suggest_control_config_citations error: {}\n".format(resp))
-                return {"success": False, "error": resp}
+                return {"success": False, "error": utils.error_message("suggest control citations", resp)}
             
             if isinstance(resp, dict):
                 if "error" in resp:
                     logger.error("suggest_control_config_citations error: {}\n".format(resp.get("error")))
-                    return {"success": False, "error": resp.get("error")}
+                    return {"success": False, "error": utils.error_message("suggest control citations", resp)}
                 
                 if "Message" in resp:
                     logger.error("suggest_control_config_citations error: {}\n".format(resp))
-                    return {"success": False, "error": resp}
+                    return {"success": False, "error": utils.error_message("suggest control citations", resp)}
                 
                 items = resp.get("items", [])
                 authorityDocument = resp.get("authorityDocument", "")
@@ -2543,12 +2588,12 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 return {"success": True, "items": abstracted_items,"authorityDocument": authorityDocument, "next_action": "attachToControl"}
             
             logger.error("suggest_control_config_citations error: Unexpected response type: {}\n".format(type(resp)))
-            return {"success": False, "error": f"Unexpected response type: {resp}"}
+            return {"success": False, "error": utils.error_message("suggest control citations", resp)}
             
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error("suggest_control_config_citations error: {}\n".format(e))
-            return {"success": False, "error": f"Unexpected error suggesting control citations: {e}"}
+            return {"success": False, "error": utils.error_message("suggest control citations", e)}
 
 
     @mcp.tool()
@@ -2580,23 +2625,23 @@ if constants.ENABLE_CCOW_API_TOOLS:
 
             if isinstance(output, str):
                 logger.error("add_citation_to_asset_control error: {}\n".format(output))
-                return {"success": False, "error": output}
+                return {"success": False, "error": utils.error_message(f"add the citation to control {assetControlId}", output)}
             
             if isinstance(output, dict):
                 if "Message" in output:
                     logger.error("add_citation_to_asset_control error: {}\n".format(output))
-                    return {"success": False, "error": output}
+                    return {"success": False, "error": utils.error_message(f"add the citation to control {assetControlId}", output)}
                 
                 if "error" in output:
                     logger.error("add_citation_to_asset_control error: {}\n".format(output.get("error")))
-                    return {"success": False, "error": output.get("error")}
+                    return {"success": False, "error": utils.error_message(f"add the citation to control {assetControlId}", output)}
 
             return {"success": True}
 
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error("add_citation_to_asset_control error: {}\n".format(e))
-            return {"success": False, "error": f"Unexpected error adding citation to asset control: {e}"}
+            return {"success": False, "error": utils.error_message(f"add the citation to control {assetControlId}", e)}
 
     @mcp.tool()
     def verify_control_automation(control_id: str, ctx: Optional[Context] = None) -> dict[str, Any]:
@@ -2621,7 +2666,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             
             if isinstance(control_response, str) or (isinstance(control_response, dict) and "error" in control_response):
                 return {
-                    "error": "Unable to retrieve control details",
+                    "error": utils.error_message(f"fetch control {control_id}", control_response),
                     "control_id": control_id,
                     "automated": False
                 }
@@ -2661,22 +2706,24 @@ if constants.ENABLE_CCOW_API_TOOLS:
                         "automated": True,
                         "rule_id": rule_id,
                         "message": "Control is automated but unable to fetch rule details.",
-                        "error": rule_details.get("error", "Unknown error")
+                        "error": utils.error_message(f"fetch rule {rule_id} attached to control {control_id}", rule_details)
                     }
                     
             except Exception as e:
+                logger.error(traceback.format_exc())
                 return {
                     "control_id": control_id,
                     "control_name": control_response.get("name", "Unknown"),
                     "automated": True,
                     "rule_id": rule_id,
                     "message": "Control is automated but error occurred while fetching rule details.",
-                    "error": str(e)
+                    "error": utils.error_message(f"fetch rule {rule_id} attached to control {control_id}", e)
                 }
                 
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
-                "error": f"Failed to verify control automation: {str(e)}",
+                "error": utils.error_message(f"check whether control {control_id} is automated", e),
                 "control_id": control_id,
                 "automated": False
             }
@@ -2776,7 +2823,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             error = utils.build_structured_error(resp, "map_control_depended_input")
             if error:
                 logger.error(f"map_control_depended_input error: {resp}\n")
-                return {"success": False, "error": error}
+                return {"success": False, "error": utils.error_message(f"map input '{clean_input_name}' of control {clean_target_id} to output '{clean_output_name}' of control {clean_source_id}", resp)}
 
 
             return {
@@ -2792,7 +2839,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             logger.error(f"map_control_depended_input error: {e}\n")
             return {
                 "success": False,
-                "error": f"Unexpected error mapping control depended input: {e}"
+                "error": utils.error_message("map the control dependency input", e)
             }
 
     @mcp.tool()
@@ -2864,7 +2911,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
                     "success": False,
                     "exists": False,
                     "target_control_id": clean_target_id,
-                    "error": error.get("error", "Failed to retrieve target control details")
+                    "error": utils.error_message(f"fetch target control {clean_target_id}", output)
                 }
 
             if not isinstance(output, dict):
@@ -2873,7 +2920,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
                     "exists": False,
                     "matched": False,
                     "target_control_id": clean_target_id,
-                    "error": f"Invalid response format received for control '{clean_target_id}'."
+                    "error": f"Could not read target control {clean_target_id}: ComplianceCow returned an unexpected response."
                 }
 
             control_name = output.get("name", "")
@@ -2921,7 +2968,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             return {
                 "success": False,
                 "exists": False,
-                "error": f"Unexpected error checking control depended input: {e}"
+                "error": utils.error_message("check the control dependency input", e)
             }
 
     @mcp.tool()
@@ -2979,8 +3026,9 @@ if constants.ENABLE_CCOW_API_TOOLS:
                     has_next = False
                     
             except Exception as e:
+                logger.error(traceback.format_exc())
                 return [{
-                    "error": f"Failed to fetch CC rules list: {str(e)}"
+                    "error": utils.error_message("fetch the ComplianceCow rules", e)
                 }]
         logger.info(f"fetch_cc_rules_lis - : \n{combined_rules}")
         return combined_rules
@@ -3032,15 +3080,15 @@ if constants.ENABLE_CCOW_API_TOOLS:
             
             if not controlId or not str(controlId).strip():
                 logger.error("create_control_config_note error: controlId is mandatory\n")
-                return {"success": False, "error": "controlId is mandatory"}
+                return {"success": False, "error": "controlId is required and cannot be empty."}
             
             if not assessmentId or not str(assessmentId).strip():
                 logger.error("create_control_config_note error: assessmentId is mandatory\n")
-                return {"success": False, "error": "assessmentId is mandatory"}
+                return {"success": False, "error": "assessmentId is required and cannot be empty."}
             
             if not notes or not str(notes).strip():
                 logger.error("create_control_config_note error: notes content is mandatory\n")
-                return {"success": False, "error": "notes content is mandatory"}
+                return {"success": False, "error": "notes is required and cannot be empty."}
             
             # Build payload
             payload = {
@@ -3076,8 +3124,9 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 ctx=ctx
             )
 
-            if resp_raw.status_code == 502:
-                return {"success": False, "error": error_constants.ERROR_BAD_GATEWAY}
+            if isinstance(resp_raw, str):
+                logger.error("create_control_note error: {}\n".format(resp_raw))
+                return {"success": False, "error": utils.error_message(f"create the note on control {controlId}", resp_raw)}
             
             
             if resp_raw.status_code == 201:
@@ -3111,18 +3160,14 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 logger.error("create_control_note error: Status {} - {}\n".format(resp_raw.status_code, error_resp))
                 
                 # Check for error fields in response
-                if isinstance(error_resp, dict):
-                    if "Message" in error_resp:
-                        return {"success": False, "error": error_resp}
-                    if "error" in error_resp:
-                        return {"success": False, "error": error_resp.get("error")}
-
-                return {"success": False, "error": f"Failed to create note: HTTP {resp_raw.status_code}"}
+                if not isinstance(error_resp, dict):
+                    error_resp = {}
+                return {"success": False, "error": utils.error_message(f"create the note on control {controlId}", {**error_resp, "statusCode": resp_raw.status_code})}
             
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error("create_control_note error: {}\n".format(e))
-            return {"success": False, "error": f"Unexpected error creating control note: {e}"}
+            return {"success": False, "error": utils.error_message("create the control note", e)}
 
     @mcp.tool()
     async def list_control_notes(
@@ -3152,7 +3197,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             
             if not controlId or not str(controlId).strip():
                 logger.error("list_control_config_notes error: controlId is mandatory\n")
-                return {"success": False, "error": "controlId is mandatory"}
+                return {"success": False, "error": "controlId is required and cannot be empty."}
 
             control_id = str(controlId).strip()
             url = constants.URL_PLAN_CONTROL_NOTES.format(controlConfigId=control_id)
@@ -3165,12 +3210,12 @@ if constants.ENABLE_CCOW_API_TOOLS:
 
             if isinstance(output, str) or (isinstance(output, dict) and "error" in output):
                 logger.error("list_control_notes error: {}\n".format(output))
-                return {"success": False, "error": "Failed to fetch control notes"}
+                return {"success": False, "error": utils.error_message(f"list the notes of control {control_id}", output)}
             
             if isinstance(output, dict):
                 if "Message" in output:
                     logger.error("list_control_notes error: {}\n".format(output))
-                    return {"success": False, "error": output}
+                    return {"success": False, "error": utils.error_message("list the control notes", output)}
                 
                 items = output.get("items", [])
                 if not isinstance(items, list):
@@ -3190,12 +3235,12 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 return {"success": True, "notes": abstracted_items, "totalCount": len(abstracted_items)}
             
             logger.error("list_control_notes error: Unexpected response type: {}\n".format(type(output)))
-            return {"success": False, "error": f"Unexpected response type: {output}"}
+            return {"success": False, "error": utils.error_message("list the control notes", output)}
             
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error("list_control_config_notes error: {}\n".format(e))
-            return {"success": False, "error": f"Unexpected error listing control notes: {e}"}
+            return {"success": False, "error": utils.error_message("list the control notes", e)}
 
     @mcp.tool()
     async def update_control_note(
@@ -3243,19 +3288,19 @@ if constants.ENABLE_CCOW_API_TOOLS:
             
             if not controlId or not str(controlId).strip():
                 logger.error("update_control_config_note error: controlId is mandatory\n")
-                return {"success": False, "error": "controlId is mandatory"}
+                return {"success": False, "error": "controlId is required and cannot be empty."}
             
             if not noteId or not str(noteId).strip():
                 logger.error("update_control_config_note error: noteId is mandatory\n")
-                return {"success": False, "error": "noteId is mandatory"}
+                return {"success": False, "error": "noteId is required and cannot be empty."}
             
             if not assessmentId or not str(assessmentId).strip():
                 logger.error("update_control_config_note error: assessmentId is mandatory\n")
-                return {"success": False, "error": "assessmentId is mandatory"}
+                return {"success": False, "error": "assessmentId is required and cannot be empty."}
             
             if not notes or not str(notes).strip():
                 logger.error("update_control_config_note error: notes content is mandatory\n")
-                return {"success": False, "error": "notes content is mandatory"}
+                return {"success": False, "error": "notes is required and cannot be empty."}
             
             # Build payload
             payload = {
@@ -3292,8 +3337,9 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 ctx=ctx
             )
 
-            if resp_raw.status_code == 502:
-                return {"success": False, "error": error_constants.ERROR_BAD_GATEWAY}
+            if isinstance(resp_raw, str):
+                logger.error("update_control_note error: {}\n".format(resp_raw))
+                return {"success": False, "error": utils.error_message(f"update the note on control {controlId}", resp_raw)}
             
             if resp_raw.status_code == 204:
                 logger.info(f"update_control_config_note: Successfully updated note with status 204\n")
@@ -3314,18 +3360,14 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 logger.error("update_control_config_note error: Status {} - {}\n".format(resp_raw.status_code, error_resp))
                 
                 # Check for error fields in response
-                if isinstance(error_resp, dict):
-                    if "Message" in error_resp:
-                        return {"success": False, "error": error_resp}
-                    if "error" in error_resp:
-                        return {"success": False, "error": error_resp.get("error")}
-
-                return {"success": False, "error": f"Failed to update note: HTTP {resp_raw.status_code}"}
+                if not isinstance(error_resp, dict):
+                    error_resp = {}
+                return {"success": False, "error": utils.error_message(f"update the note on control {controlId}", {**error_resp, "statusCode": resp_raw.status_code})}
             
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error("update_control_config_note error: {}\n".format(e))
-            return {"success": False, "error": f"Unexpected error updating control note: {e}"}
+            return {"success": False, "error": utils.error_message("update the control note", e)}
 
 
 @mcp.tool()
@@ -3385,7 +3427,7 @@ def get_tasks_summary(ctx: Context | None = None) -> str:
                 task) for task in tasks_resp["items"]]
 
         if not available_tasks:
-            return json.dumps({"error": "No tasks loaded", "tasks": []})
+            return json.dumps({"error": "ComplianceCow returned no primitive tasks for this tenant. Check that tasks are published, then retry.", "tasks": []})
 
         tasks_summary = []
         for task in available_tasks:
@@ -3404,7 +3446,8 @@ def get_tasks_summary(ctx: Context | None = None) -> str:
 
         return json.dumps({"total_tasks": len(tasks_summary), "tasks": tasks_summary, "message": f"Found {len(tasks_summary)} available tasks - use tasks://details/{{task_name}} for full details", "categories": rule.categorize_tasks_by_tags(tasks_summary)}, indent=2)
     except Exception as e:
-        return json.dumps({"error": f"An error occurred while fetching the task summary: {e}", "tasks": []})
+        logger.error(traceback.format_exc())
+        return json.dumps({"error": utils.error_message("fetch the task summary", e), "tasks": []})
 
 
 @mcp.tool()
@@ -3532,7 +3575,8 @@ def get_template_guidance(task_name: str, input_name: str, ctx: Context | None =
         return {"success": True, "task_name": task_name, "input_name": input_name, "input_description": task_input.description, "format": task_input.format, "decoded_template": decoded_template, "guidance": guidance, "example_content": rule.generate_example_content(decoded_template, task_input.format), "validation_rules": rule.get_template_validation_rules(task_input.format), "presentation_format": f"Now configuring: [X of Y inputs]\n\nTask: {task_name}\nInput: {input_name} - {task_input.description}\n\nHere's the template structure:\n\n{decoded_template}\n\nThis {task_input.format} file requires specific fields. Please provide your actual configuration following this template."}
 
     except Exception as e:
-        return {"success": False, "error": f"Failed to get template guidance: {e}"}
+        logger.error(traceback.format_exc())
+        return {"success": False, "error": utils.error_message(f"get template guidance for input '{input_name}' of task '{task_name}'", e)}
 
 
 @mcp.tool()
@@ -3628,7 +3672,7 @@ def collect_template_input(task_name: str, input_name: str, user_content: Any, c
         # Validate the content including JSON arrays (preserved validation)
         validation_result = rule.validate_template_content_enhanced(task_input, user_content)
         if not validation_result["valid"]:
-            return {"success": False, "error": "Content validation failed", "validation_errors": validation_result["errors"], "suggestions": validation_result["suggestions"]}
+            return {"success": False, "error": f"The content for input '{input_name}' is not valid. Fix the issues listed in validation_errors and retry.", "validation_errors": validation_result["errors"], "suggestions": validation_result["suggestions"]}
 
         # Generate content preview for confirmation (preserved)
         content_preview = rule.generate_content_preview(user_content, task_input.format)
@@ -3652,7 +3696,8 @@ def collect_template_input(task_name: str, input_name: str, user_content: Any, c
         return result
 
     except Exception as e:
-        return {"success": False, "error": f"Failed to process template input: {e}"}
+        logger.error(traceback.format_exc())
+        return {"success": False, "error": utils.error_message(f"process template input '{input_name}' of task '{task_name}'", e)}
 
 
 @mcp.tool()
@@ -3745,7 +3790,7 @@ def confirm_template_input(rule_name: str, task_name: str, rule_input_name: str,
                 input_value = upload_result["file_url"]
                 storage_type = "FILE"
             else:
-                return {"success": False, "error": f"File upload failed: {upload_result.get('error', 'Unknown error')}"}
+                return {"success": False, "error": upload_result.get("error") or f"Could not upload the file for input '{input_name}'."}
         else:
             # For non-FILE inputs, store content in memory (don't upload)
             input_value = confirmed_content
@@ -3825,7 +3870,8 @@ def confirm_template_input(rule_name: str, task_name: str, rule_input_name: str,
         }
 
     except Exception as e:
-        return {"success": False, "error": f"Failed to confirm template input: {e}"}
+        logger.error(traceback.format_exc())
+        return {"success": False, "error": utils.error_message(f"confirm template input '{input_name}' of task '{task_name}'", e)}
 
 
 @mcp.tool()
@@ -3891,7 +3937,7 @@ def upload_file(rule_name: str, file_name: str, content: Any, content_encoding: 
         if content_encoding not in ["utf-8", "base64"]:
             return {
                 "success": False,
-                "error": f"Unsupported encoding: {content_encoding}",
+                "error": f"Unsupported content_encoding '{content_encoding}'. Use 'utf-8' or 'base64'.",
                 "filename": file_name,
                 "supported_encodings": ["utf-8", "base64"]
             }
@@ -3906,10 +3952,10 @@ def upload_file(rule_name: str, file_name: str, content: Any, content_encoding: 
         if content_encoding == "base64":
             try:
                 decoded_content = base64.b64decode(content).decode("utf-8")
-            except Exception as e:
+            except Exception:
                 return {
                     "success": False,
-                    "error": f"Failed to decode base64 content: {e}",
+                    "error": f"Could not upload file '{file_name}': its content is not valid base64-encoded UTF-8 text.",
                     "filename": file_name
                 }
         else:
@@ -3976,9 +4022,10 @@ def upload_file(rule_name: str, file_name: str, content: Any, content_encoding: 
         }
 
     except Exception as e:
+        logger.error(traceback.format_exc())
         return {
             "success": False,
-            "error": f"Upload failed: {e}",
+            "error": utils.error_message(f"upload file '{file_name}'", e),
             "filename": file_name,
             "exception_type": type(e).__name__
         }
@@ -4088,7 +4135,7 @@ def collect_parameter_input(task_name: str, input_name: str, user_value: str = N
             validation_result = rule.validate_parameter_value(
                 user_value, task_input.dataType)
             if not validation_result["valid"]:
-                return {"success": False, "error": "Invalid value format", "validation_errors": validation_result["errors"], "expected_type": task_input.dataType, "message": "Please provide a valid value"}
+                return {"success": False, "error": f"The value for input '{input_name}' does not match its type {task_input.dataType}. Fix the issues listed in validation_errors and retry.", "validation_errors": validation_result["errors"], "expected_type": task_input.dataType, "message": "Please provide a valid value"}
 
             # Value is valid - need FINAL confirmation before storing
             return {"success": True, "task_name": task_name, "input_name": input_name, "validated_value": validation_result["converted_value"], "needs_final_confirmation": True, "data_type": task_input.dataType, "required": is_required, "final_confirmation_message": f"You entered: '{validation_result['converted_value']}'. Is this correct? (yes/no)", "message": "Value validated - needs final confirmation before storing"}
@@ -4100,7 +4147,8 @@ def collect_parameter_input(task_name: str, input_name: str, user_value: str = N
             return {"success": True, "task_name": task_name, "input_name": input_name, "needs_user_input": True, "presentation": presentation, "data_type": task_input.dataType, "required": is_required, "has_default": has_default, "default_value": task_input.defaultValue if has_default else None, "message": "Ready to collect parameter input from user"}
 
     except Exception as e:
-        return {"success": False, "error": f"Failed to process parameter input: {e}"}
+        logger.error(traceback.format_exc())
+        return {"success": False, "error": utils.error_message(f"process input '{input_name}' of task '{task_name}'", e)}
 
 
 @mcp.tool()
@@ -4183,7 +4231,7 @@ def confirm_parameter_input(task_name: str, input_name: str, rule_input_name:str
         # Validate the confirmed value (preserved validation)
         validation_result = rule.validate_parameter_value(confirmed_value, task_input.dataType)
         if not validation_result["valid"]:
-            return {"success": False, "error": "Confirmed value is invalid", "validation_errors": validation_result["errors"]}
+            return {"success": False, "error": f"The confirmed value for input '{input_name}' is not valid. Fix the issues listed in validation_errors and retry.", "validation_errors": validation_result["errors"]}
 
         # NEW: AUTOMATIC RULE UPDATE WITH NEW PARAMETER (if rule_name provided)
         rule_update_success = False
@@ -4251,7 +4299,8 @@ def confirm_parameter_input(task_name: str, input_name: str, rule_input_name:str
         }
 
     except Exception as e:
-        return {"success": False, "error": f"Failed to confirm parameter input: {e}"}
+        logger.error(traceback.format_exc())
+        return {"success": False, "error": utils.error_message(f"confirm input '{input_name}' of task '{task_name}'", e)}
 
 
 # INPUT VERIFICATION TOOLS - MANDATORY WORKFLOW STEPS
@@ -4443,7 +4492,7 @@ def prepare_input_collection_overview(selected_tasks: list[dict[str, str]], ctx:
     """
 
     if not selected_tasks:
-        return {"success": False, "error": "No tasks selected for input analysis"}
+        return {"success": False, "error": "selected_tasks is required: select at least one task with its alias."}
 
     try:
         input_analysis = {
@@ -4496,7 +4545,7 @@ def prepare_input_collection_overview(selected_tasks: list[dict[str, str]], ctx:
             available_tasks = [TaskVO.from_dict(task) for task in tasks_resp["items"]]
 
         if not available_tasks:
-            return {"success": False, "error": "No tasks loaded"}
+            return {"success": False, "error": "ComplianceCow returned no primitive tasks for this tenant. Check that tasks are published, then retry."}
 
         # Analyze each selected task with its alias
         for task_info in selected_tasks:
@@ -4666,7 +4715,8 @@ def prepare_input_collection_overview(selected_tasks: list[dict[str, str]], ctx:
         }
 
     except Exception as e:
-        return {"success": False, "error": f"Failed to prepare input overview: {e}"}
+        logger.error(traceback.format_exc())
+        return {"success": False, "error": utils.error_message("prepare the input collection overview", e)}
 
 @mcp.tool()
 def verify_collected_inputs(collected_inputs: dict[str, Any], ctx: Context | None = None) -> dict[str, Any]:
@@ -4751,7 +4801,7 @@ def verify_collected_inputs(collected_inputs: dict[str, Any], ctx: Context | Non
     """
 
     if not collected_inputs:
-        return {"success": False, "error": "No inputs provided for verification"}
+        return {"success": False, "error": "collected_inputs is required: provide the inputs to verify."}
 
     try:
         # Analyze collected inputs with unique ID handling (preserved logic)
@@ -4894,7 +4944,8 @@ def verify_collected_inputs(collected_inputs: dict[str, Any], ctx: Context | Non
         }
 
     except Exception as e:
-        return {"success": False, "error": f"Failed to verify collected inputs: {e}"}
+        logger.error(traceback.format_exc())
+        return {"success": False, "error": utils.error_message("verify the collected inputs", e)}
 
 
 @mcp.tool()
@@ -5052,7 +5103,7 @@ def execute_task(task_name: str, task_inputs: dict[str, Any], application: dict[
                 "success": False,
                 "execution_status": "FAILED",
                 "task_name": task_name,
-                "error": f"Could not fetch task details: {task_details['error']}",
+                "error": task_details["error"],
                 "next_action": "verify_task_name"
             }
         
@@ -5237,12 +5288,13 @@ def execute_task(task_name: str, task_inputs: dict[str, Any], application: dict[
         }
 
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error(f"Exception during task execution: {e}")
         return {
             "success": False,
             "execution_status": "FAILED",
             "task_name": task_name,
-            "error": f"Exception during execution: {str(e)}",
+            "error": utils.error_message(f"execute task '{task_name}'", e),
             "exception_type": type(e).__name__,
             "next_action": "review_exception"
         }
@@ -5280,10 +5332,11 @@ def add_rule_tag(rule_name: str, ctx: Context | None = None) -> dict[str, Any]:
         }
 
     except Exception as e:
+        logger.error(traceback.format_exc())
         return {
             "success": False,
             "rule_name": rule_name,
-            "message": f"Error: {e}"
+            "error": utils.error_message(f"add the MCP tag to rule '{rule_name}'", e)
         }
 
 
@@ -5553,9 +5606,10 @@ def create_design_notes(rule_name: str, design_notes_structure: dict[str, Any], 
             }
             
     except Exception as e:
+        logger.error(traceback.format_exc())
         return {
             "success": False,
-            "error": f"Failed to save design notes: {e}",
+            "error": utils.error_message(f"save the design notes of rule '{rule_name}'", e),
             "rule_name": rule_name
         }
 
@@ -5677,21 +5731,21 @@ async def fetch_rule_readme_content(rule_name: str, ctx: Context | None = None) 
         )
         error = utils.handle_error_response(output, "fetch_rule_readme_content")
         if error:
-            return error
+            return {"success": False, "rule_name": rule_name, "error": utils.error_message(f"fetch rule '{rule_name}'", output)}
 
         if not isinstance(output, dict):
-            return {"success": False, "error": "Invalid rule response format."}
+            return {"success": False, "rule_name": rule_name, "error": f"Could not read rule '{rule_name}': ComplianceCow returned an unexpected response."}
 
         items = output.get("items")
         if not items:
-            return {"success": False, "rule_name": rule_name, "error": f"Rule '{rule_name}' not available."}
+            return {"success": False, "rule_name": rule_name, "error": f"Rule '{rule_name}' was not found. Check the exact rule name."}
 
         if not isinstance(items, list) or not isinstance(items[0], dict):
-            return {"success": False, "rule_name": rule_name, "error": "Invalid rule response format."}
+            return {"success": False, "rule_name": rule_name, "error": f"Could not read rule '{rule_name}': ComplianceCow returned an unexpected response."}
 
         readme_data = items[0].get("readmeData")
         if not readme_data:
-            return {"success": False, "rule_name": rule_name, "error": f"README not available for rule '{rule_name}'."}
+            return {"success": False, "rule_name": rule_name, "error": f"Rule '{rule_name}' has no README yet. Create one with create_rule_readme()."}
 
         readme_content = base64.b64decode(readme_data).decode("utf-8")
 
@@ -5703,7 +5757,7 @@ async def fetch_rule_readme_content(rule_name: str, ctx: Context | None = None) 
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error(f"fetch_rule_readme_content error: {e}\n")
-        return {"success": False, "rule_name": rule_name, "error": f"Failed to fetch README content: {e}"}
+        return {"success": False, "rule_name": rule_name, "error": utils.error_message(f"fetch the README of rule '{rule_name}'", e)}
 
 
 @mcp.tool()
@@ -6022,9 +6076,10 @@ def create_rule_readme(rule_name: str, readme_content: str, ctx: Context | None 
             }
             
     except Exception as e:
+        logger.error(traceback.format_exc())
         return {
             "success": False,
-            "error": f"Failed to save README.md: {e}",
+            "error": utils.error_message(f"save the README of rule '{rule_name}'", e),
             "rule_name": rule_name
         }
 
@@ -6077,9 +6132,10 @@ def update_rule_readme(rule_name: str, updated_readme_content: str, ctx: Context
             }
                      
     except Exception as e:
+        logger.error(traceback.format_exc())
         return {
             "success": False,
-            "error": f"Failed to update README.md: {e}",
+            "error": utils.error_message(f"update the README of rule '{rule_name}'", e),
             "rule_name": rule_name
         }
 
@@ -6141,10 +6197,11 @@ def get_application_info(tag_name: str, ctx: Context | None = None) -> dict[str,
             }
 
     except Exception as e:
+        logger.error(traceback.format_exc())
         return {
             "success": False, 
             "app_name": tag_name,
-            "message": f"Error occurred while fetching application info for '{tag_name}': {e}"
+            "error": utils.error_message(f"fetch application info for '{tag_name}'", e)
         }
 
 
@@ -6352,14 +6409,16 @@ def fetch_execution_progress(rule_name: str, execution_id: str, ctx: Context | N
         return response
         
     except Exception as e:
+        logger.error(traceback.format_exc())
+        message = utils.error_message(f"fetch the progress of execution {execution_id}", e)
         return {
             "continue_polling": False,
             "status": "ERROR",
             "rule_name": rule_name,
             "execution_id": execution_id,
-            "error": str(e),
+            "error": message,
             "display_header": "❌ **Error Fetching Progress**",
-            "display_lines": [{"text": f"Error: {e}"}]
+            "display_lines": [{"text": message}]
         }
 
 @mcp.tool()
@@ -6460,10 +6519,11 @@ def fetch_output_file(file_url: str, ctx: Context | None = None) -> dict[str, An
         }
 
     except Exception as e:
+        logger.error(traceback.format_exc())
         return {
             "success": False,
             "file_url": file_url,
-            "error": f"Failed to fetch file: {e}"
+            "error": utils.error_message("fetch the output file", e)
         }
 
 
@@ -6521,9 +6581,10 @@ def fetch_applications(ctx: Context | None = None) -> dict[str, Any]:
         }
         
     except Exception as e:
+        logger.error(traceback.format_exc())
         return {
             "success": False,
-            "error": f"Failed to fetch applications: {str(e)}",
+            "error": utils.error_message("fetch applications", e),
             "applications": []
         }
 
@@ -6577,7 +6638,7 @@ def prepare_applications_for_execution(rule_name: str, ctx: Context | None = Non
         if not rule_result.get("success"):
             return {
                 "success": False,
-                "error": f"Could not fetch rule '{rule_name}': {rule_result.get('error')}"
+                "error": rule_result.get("error") or f"Could not fetch rule '{rule_name}'."
             }
         
         rule_structure = rule_result.get("rule_structure", {})
@@ -6662,9 +6723,10 @@ def prepare_applications_for_execution(rule_name: str, ctx: Context | None = Non
         }
         
     except Exception as e:
+        logger.error(traceback.format_exc())
         return {
             "success": False,
-            "error": f"Failed to analyze rule: {str(e)}"
+            "error": utils.error_message(f"prepare applications for rule '{rule_name}'", e)
         }
 
 
@@ -6707,7 +6769,7 @@ def add_unique_identifier_to_task(rule_name: str, task_alias: str, identifier_ke
         if not rule_result.get("success"):
             return {
                 "success": False,
-                "error": f"Could not fetch rule '{rule_name}': {rule_result.get('error')}"
+                "error": rule_result.get("error") or f"Could not fetch rule '{rule_name}'."
             }
         
         rule_structure = rule_result.get("rule_structure", {})
@@ -6757,7 +6819,7 @@ def add_unique_identifier_to_task(rule_name: str, task_alias: str, identifier_ke
         if not update_result.get("success"):
             return {
                 "success": False,
-                "error": f"Failed to update rule: {update_result.get('error')}"
+                "error": f"Could not save rule '{rule_name}' with the unique identifier: {update_result.get('error') or 'the rule could not be updated.'}"
             }
         
         return {
@@ -6782,9 +6844,10 @@ def add_unique_identifier_to_task(rule_name: str, task_alias: str, identifier_ke
         }
         
     except Exception as e:
+        logger.error(traceback.format_exc())
         return {
             "success": False,
-            "error": f"Failed to add unique identifier: {str(e)}"
+            "error": utils.error_message(f"add the unique identifier to task '{task_alias}' of rule '{rule_name}'", e)
         }
 
 @mcp.tool()
@@ -7017,7 +7080,8 @@ def check_rule_status(rule_name: str, ctx: Context | None = None) -> dict[str, A
         }
         
     except Exception as e:
-        return {"success": False, "error": f"Failed to check rule status: {e}"}   
+        logger.error(traceback.format_exc())
+        return {"success": False, "error": utils.error_message(f"check the status of rule '{rule_name}'", e)}   
 
 def create_initial_rule_from_planning(rule_name: str, purpose: str, description: str, selected_tasks: list[dict], primary_app_type: str = None) -> dict[str, Any]:
     """
@@ -7138,7 +7202,8 @@ def finalize_rule_with_io_mapping(rule_name: str, task_input_mapping: dict = Non
         return create_rule(rule_structure, ctx)
         
     except Exception as e:
-        return {"success": False, "error": f"Failed to finalize rule: {e}"}
+        logger.error(traceback.format_exc())
+        return {"success": False, "error": utils.error_message(f"finalize rule '{rule_name}'", e)}
 
 def determine_next_steps(creation_phase: str, completion_analysis: dict) -> list[str]:
     """Helper function to determine next steps based on current phase."""
@@ -7461,8 +7526,9 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
                 return {"error": f"No rule found that matches the specified requirements."}
             return rule_response
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
-                "error": f"An error occurred while retrieving the rule with the specified details: {e}"
+                "error": utils.error_message("search for matching rules", e)
             }
             
     # Alternative tool version for task details
@@ -7560,7 +7626,8 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
             readme_content = rule.decode_content(task.readmeData)
             return {"name": task.name, "description": task.description, "tags": task.tags, "appTags": task.appTags, "readme_content": readme_content, "inputs": [{"name": inp.name, "description": inp.description, "dataType": inp.dataType, "required": inp.required, "has_template": bool(inp.templateFile), "format": inp.format if inp.templateFile else None} for inp in task.inputs], "outputs": [{"name": out.name, "description": out.description, "dataType": out.dataType} for out in task.outputs], "template_count": len([inp for inp in task.inputs if inp.templateFile]), "message": f"Use get_template_guidance('{task.name}', '<input_name>') for template details"}
         except Exception as e:
-            return {"error": f"An error occurred while fetching the task {task_name} details: {e}"}
+            logger.error(traceback.format_exc())
+            return {"error": utils.error_message(f"fetch the details of task '{task_name}'", e)}
     
     @mcp.tool()
     def create_rule(rule_structure: dict[str, Any], is_update: bool, ctx: Context | None = None) -> dict[str, Any]:
@@ -7772,7 +7839,7 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
             # Validate rule structure (preserve original validation)
             validation_result = rule.validate_rule_structure(rule_structure)
             if not validation_result["valid"]:
-                return {"success": False, "error": "Invalid rule structure", "validation_errors": validation_result["errors"]}
+                return {"success": False, "error": "The rule structure is not valid. Fix the issues listed in validation_errors and retry.", "validation_errors": validation_result["errors"]}
 
             # Additional validation for task aliases in I/O mappings (preserved from original)
             tasks_section = rule_structure.get("spec", {}).get("tasks", [])
@@ -7849,7 +7916,7 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
             if io_mapping_errors:
                 return {
                     "success": False,
-                    "error": "I/O mapping validation failed",
+                    "error": "The rule's I/O mapping is not valid. Fix the issues listed in validation_errors and retry.",
                     "validation_errors": io_mapping_errors,
                     "message": (
                         "The rule's inputs or I/O mappings do not match the selected tasks' inputs "
@@ -8007,8 +8074,9 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
             rule_name = rule_structure["meta"]["name"]
 
             # Build UI URL
-            base_host = constants.host.rstrip("/api") if hasattr(constants, "host") and isinstance(constants.host, str) else getattr(constants, "host", "")
-            ui_url = f"{base_host}/ui/create-pc-rule?name={rule_name}&catalog=localcatalog" if base_host else ""
+            # NEW rule: it was just created in this environment, so it lives in "localcatalog"
+            # (an EXISTING rule gets its link from its own `catalog` field instead).
+            ui_url = utils.get_rule_ui_url(rule_name, "localcatalog")
                 
             #Add MCP tag to the rule with proper error handling
             try:
@@ -8025,9 +8093,10 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
                         "message": tag_result.get("message", "MCP tag added successfully")
                     }
             except Exception as e:
+                logger.error(traceback.format_exc())
                 tag_status = {
                     "tagged": False,
-                    "message": f"Rule created successfully but MCP tag addition encountered an exception: {e}"
+                    "message": f"The rule was saved, but the MCP tag could not be added: {utils.error_reason(e)}."
                 }
 
             return {
@@ -8047,14 +8116,14 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
                 "design_notes_info": design_notes_result,
                 "readme_info": readme_info,
                 "tag_status": tag_status,
-                "ui_url" : ui_url,
+                # Standard link keys uiUrl / uiLink replace the old "ui_url" key.
+                **utils.ui_fields(rule_name, ui_url),
                 "next_step": determine_next_action(creation_phase, completion_analysis)
             }
             
-        except exception.CCowExceptionVO as e:
-            return {"success": False, "error": f"Failed to create/update rule: {e.to_dict()}"}
         except Exception as e:
-            return {"success": False, "error": f"Failed to create/update rule: {e}"}
+            logger.error(traceback.format_exc())
+            return {"success": False, "error": utils.error_message("update the rule" if is_update else "create the rule", e)}
     
     @mcp.tool()
     def fetch_rule(rule_name: str, ctx: Context | None = None) -> dict[str, Any]:
@@ -8114,7 +8183,10 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
                     "success": True,
                     "rule_name": rule_name,
                     "rule_structure": rule_structure,  # Complete rule as dictionary
-                    "message": f"Rule '{rule_name}' retrieved successfully"
+                    "message": f"Rule '{rule_name}' retrieved successfully",
+                    # EXISTING rule: the link is built from the rule's own `catalog` field
+                    # (globalcatalog / localcatalog), so the user can open the exact rule being reused.
+                    **utils.ui_fields(rule_name, utils.get_rule_ui_url(rule_name, rule_structure.get("catalog")))
                 }
             
             else:
@@ -8125,9 +8197,10 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
                 }
                 
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
                 "success": False,
-                "error": f"Failed to fetch rule '{rule_name}': {e}",
+                "error": utils.error_message(f"fetch rule '{rule_name}'", e),
                 "rule_name": rule_name
             }
 
@@ -8233,8 +8306,9 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
             return rule_response
 
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
-                "error": f"An error occurred while retrieving the rule with the specified details: {e}"
+                "error": utils.error_message("fetch the rules summary", e)
             }
 
     @mcp.tool()
@@ -8458,10 +8532,11 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
             }
 
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
                 "success": False, 
                 "rule_name": rule_name,
-                "message": f"Failed to execute rule '{rule_name}': {e}"
+                "error": utils.error_message(f"execute rule '{rule_name}'", e)
             }
 
     @mcp.tool()
@@ -8780,8 +8855,9 @@ else:
                 return {"error": f"No rule found that matches the specified requirements."}
             return rule_response
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
-                "error": f"An error occurred while retrieving the rule with the specified details: {e}"
+                "error": utils.error_message("search for matching rules", e)
             }
             
     # Alternative tool version for task details
@@ -8857,7 +8933,8 @@ else:
             readme_content = rule.decode_content(task.readmeData)
             return {"name": task.name, "description": task.description, "tags": task.tags, "appTags": task.appTags, "readme_content": readme_content, "inputs": [{"name": inp.name, "description": inp.description, "dataType": inp.dataType, "required": inp.required, "has_template": bool(inp.templateFile), "format": inp.format if inp.templateFile else None} for inp in task.inputs], "outputs": [{"name": out.name, "description": out.description, "dataType": out.dataType} for out in task.outputs], "template_count": len([inp for inp in task.inputs if inp.templateFile]), "message": f"Use get_template_guidance('{task.name}', '<input_name>') for template details"}
         except Exception as e:
-            return {"error": f"An error occurred while fetching the task {task_name} details: {e}"}
+            logger.error(traceback.format_exc())
+            return {"error": utils.error_message(f"fetch the details of task '{task_name}'", e)}
         
     @mcp.tool()
     def create_rule(rule_structure: dict[str, Any], ctx: Context | None = None) -> dict[str, Any]:
@@ -9063,7 +9140,7 @@ else:
             # Validate rule structure (preserve original validation)
             validation_result = rule.validate_rule_structure(rule_structure)
             if not validation_result["valid"]:
-                return {"success": False, "error": "Invalid rule structure", "validation_errors": validation_result["errors"]}
+                return {"success": False, "error": "The rule structure is not valid. Fix the issues listed in validation_errors and retry.", "validation_errors": validation_result["errors"]}
 
             # Additional validation for task aliases in I/O mappings (preserved from original)
             tasks_section = rule_structure.get("spec", {}).get("tasks", [])
@@ -9140,7 +9217,7 @@ else:
             if io_mapping_errors:
                 return {
                     "success": False,
-                    "error": "I/O mapping validation failed",
+                    "error": "The rule's I/O mapping is not valid. Fix the issues listed in validation_errors and retry.",
                     "validation_errors": io_mapping_errors,
                     "message": (
                         "The rule's inputs or I/O mappings do not match the selected tasks' inputs "
@@ -9295,8 +9372,9 @@ else:
             rule_name = rule_structure["meta"]["name"]
 
             # Build UI URL
-            base_host = constants.host.rstrip("/api") if hasattr(constants, "host") and isinstance(constants.host, str) else getattr(constants, "host", "")
-            ui_url = f"{base_host}/ui/create-pc-rule?name={rule_name}&catalog=localcatalog" if base_host else ""
+            # NEW rule: it was just created in this environment, so it lives in "localcatalog"
+            # (an EXISTING rule gets its link from its own `catalog` field instead).
+            ui_url = utils.get_rule_ui_url(rule_name, "localcatalog")
                 
             #Add MCP tag to the rule with proper error handling
             try:
@@ -9313,9 +9391,10 @@ else:
                         "message": tag_result.get("message", "MCP tag added successfully")
                     }
             except Exception as e:
+                logger.error(traceback.format_exc())
                 tag_status = {
                     "tagged": False,
-                    "message": f"Rule created successfully but MCP tag addition encountered an exception: {e}"
+                    "message": f"The rule was saved, but the MCP tag could not be added: {utils.error_reason(e)}."
                 }
 
             return {
@@ -9335,14 +9414,14 @@ else:
                 "design_notes_info": design_notes_result,
                 "readme_info": readme_info,
                 "tag_status": tag_status,
-                "ui_url" : ui_url,
+                # Standard link keys uiUrl / uiLink replace the old "ui_url" key.
+                **utils.ui_fields(rule_name, ui_url),
                 "next_step": determine_next_action(creation_phase, completion_analysis)
             }
             
-        except exception.CCowExceptionVO as e:
-            return {"success": False, "error": f"Failed to create rule: {e.to_dict()}"}
         except Exception as e:
-            return {"success": False, "error": f"Failed to create rule: {e}"}
+            logger.error(traceback.format_exc())
+            return {"success": False, "error": utils.error_message("create the rule", e)}
         
     @mcp.tool()
     def fetch_rule(rule_name: str, ctx: Context | None = None) -> dict[str, Any]:
@@ -9380,7 +9459,10 @@ else:
                     "success": True,
                     "rule_name": rule_name,
                     "rule_structure": rule_structure,  # Complete rule as dictionary
-                    "message": f"Rule '{rule_name}' retrieved successfully"
+                    "message": f"Rule '{rule_name}' retrieved successfully",
+                    # EXISTING rule: the link is built from the rule's own `catalog` field
+                    # (globalcatalog / localcatalog), so the user can open the exact rule being reused.
+                    **utils.ui_fields(rule_name, utils.get_rule_ui_url(rule_name, rule_structure.get("catalog")))
                 }
             
             else:
@@ -9391,9 +9473,10 @@ else:
                 }
                 
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
                 "success": False,
-                "error": f"Failed to fetch rule '{rule_name}': {e}",
+                "error": utils.error_message(f"fetch rule '{rule_name}'", e),
                 "rule_name": rule_name
             }
             
@@ -9497,8 +9580,9 @@ else:
             return rule_response
 
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
-                "error": f"An error occurred while retrieving the rule with the specified details: {e}"
+                "error": utils.error_message("fetch the rules summary", e)
             }
             
     @mcp.tool()
@@ -9713,10 +9797,11 @@ else:
             }
 
         except Exception as e:
+            logger.error(traceback.format_exc())
             return {
                 "success": False, 
                 "rule_name": rule_name,
-                "message": f"Failed to execute rule '{rule_name}': {e}"
+                "error": utils.error_message(f"execute rule '{rule_name}'", e)
             }
             
     @mcp.tool()
@@ -9883,14 +9968,15 @@ if constants.ENABLE_CVE_TOOLS:
         cve_path = os.path.join(script_dir, "cve_catalog.json")
 
         if not os.path.exists(cve_path):
-            return f"Missing CVE catalog file"
+            return "The CVE catalog file is missing from the server installation."
 
         with open(cve_path, "r", encoding="utf-8") as file:
             try:
                 raw_items = json.load(file)
                 return [CVEEntryVO.model_validate(item) for item in raw_items]
             except json.JSONDecodeError as e:
-                return "Invalid JSON in CVE catalog: {e}"
+                logger.error(f"fetch_cves invalid CVE catalog: {e}")
+                return "The CVE catalog file on the server is not valid JSON."
 
 
 @mcp.tool()
@@ -9968,13 +10054,14 @@ async def create_assessment_l2(
                 name=assessment_name,
                 categoryName=category_name
             )
-            return {"success": True, "data": assessment, "ui-url": f"{utils.get_assessment_details_ui_url(create_output.get('id'))}"}
+            # standard keys uiUrl / uiLink (was "ui-url")
+            return {"success": True, "data": assessment, **utils.ui_fields(assessment_name, utils.get_assessment_details_ui_url(create_output.get('id')))}
 
-        return {"success": False, "error": f"Failed to create assessment: {create_output}"}
+        return {"success": False, "error": utils.error_message(f"create assessment '{assessmentName}'", create_output)}
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("create_assessment error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error creating assessment: {e}"}
+        return {"success": False, "error": utils.error_message(f"create assessment '{assessmentName}'", e)}
 
 
 @mcp.tool()
@@ -10041,7 +10128,7 @@ async def create_control_l2(
 
         target_id = target_resp.get("id") if isinstance(target_resp, dict) else None
         if not target_id:
-            return {"success": False, "error": f"Failed to create target control: {target_resp}"}
+            return {"success": False, "error": utils.error_message(f"create control '{displayable}' in assessment {assessmentId}", target_resp)}
 
         return {
             "success": True,
@@ -10054,7 +10141,7 @@ async def create_control_l2(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error(f"create_control_l2 error: {e}\n")
-        return {"success": False, "error": f"Unexpected error creating control: {e}"}
+        return {"success": False, "error": utils.error_message(f"create control '{displayable}' in assessment {assessmentId}", e)}
 
 
 if constants.ENABLE_CCOW_API_TOOLS:
@@ -10301,7 +10388,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             return {
                 'success': False,
                 'status': 'partial_failure' if write_started else 'invalid_request',
-                'error': str(error),
+                'error': str(error) if type(error) is ValueError else 'Received data in an unexpected format. Please inspect the current state before retrying.',
             }
         except Exception as error:
             logger.exception("attach_rule_with_inputs failed unexpectedly")
@@ -10491,7 +10578,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             return {
                 'success': False,
                 'status': 'partial_failure' if write_started else 'invalid_request',
-                'error': str(error),
+                'error': str(error) if type(error) is ValueError else 'Received data in an unexpected format. Please inspect the current state before retrying.',
             }
         except Exception as error:
             logger.exception("save_rule_assessment_input failed unexpectedly")
@@ -10677,7 +10764,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             }
         except (ValueError, TypeError, KeyError) as error:
             logger.exception("inspect_rule_assessment_inputs failed")
-            return {'success': False, 'error': str(error)}
+            return {'success': False, 'error': str(error) if type(error) is ValueError else 'Received data in an unexpected format. Please inspect the current state before retrying.'}
         except Exception as error:
             logger.exception("inspect_rule_assessment_inputs failed unexpectedly")
             return {
@@ -10750,7 +10837,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
             }
         except (ValueError, TypeError, KeyError, IndexError, UnicodeError) as error:
             logger.exception("read_rule_input_file failed")
-            return {'success': False, 'error': str(error)}
+            return {'success': False, 'error': str(error) if type(error) is ValueError else 'Received data in an unexpected format. Please inspect the current state before retrying.'}
         except Exception as error:
             logger.exception("read_rule_input_file failed unexpectedly")
             return {
@@ -10915,10 +11002,10 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 "links": link_summary,
                 "warnings": warnings,
                 "message": f"Saved {len(links)} evidence record link(s) for assessment '{assessment_id}'.",
-                "ui-url": f"{utils.get_assessment_details_ui_url(assessment_id)}",
+                **utils.ui_fields("Assessment", utils.get_assessment_details_ui_url(assessment_id)),  # standard keys uiUrl / uiLink (was "ui-url")
             }
 
         except Exception as e:
             logger.error(traceback.format_exc())
             logger.error(f"update_evidence_record_links error: {e}\n")
-            return {"success": False, "error": f"Unexpected error updating evidence record links: {e}"}
+            return {"success": False, "error": utils.error_message(f"update the evidence record links of assessment {assessment_id}", e)}
