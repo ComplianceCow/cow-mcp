@@ -78,7 +78,8 @@ class CreateApplication(unittest.TestCase):
             return run(applications.create_application(**{**self.base, **changes})), sent
 
     def test_a_blank_required_input_is_rejected_before_any_call(self):
-        for field in self.base:
+        # application_version and credential_version are optional (not validated), so only the truly required inputs are checked.
+        for field in ("application_name", "credential_type", "credential_name"):
             with self.subTest(field=field):
                 got, sent = self.create(**{field: "  "})
                 self.assertEqual((got, sent), ({"error": f"{field} is required and cannot be empty."}, []))

@@ -119,7 +119,11 @@ class FetchPublishedRule(unittest.TestCase):
     def test_a_found_rule_is_returned(self):
         found = {"id": "r1", "name": "R"}
         with mock.patch.object(rules.rule, "fetch_cc_rule_by_id", return_value=found):
-            self.assertEqual(rules.fetch_cc_rule_by_id("r1"), found)
+            got = rules.fetch_cc_rule_by_id("r1")
+        # An existing rule is returned unchanged plus the standard uiUrl / uiLink (catalog-based rule link).
+        self.assertEqual({k: v for k, v in got.items() if k not in ("uiUrl", "uiLink")}, found)
+        self.assertIn("/ui/create-pc-rule?name=R&catalog=", got["uiUrl"])
+        self.assertEqual(got["uiLink"], f'[R]({got["uiUrl"]})')
 
 
 class VerifyControlInAssessment(unittest.TestCase):

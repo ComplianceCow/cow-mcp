@@ -430,7 +430,7 @@ async def get_user_info(ctx: Context):
 async def send_custom_report_approval_workflow_url(ctx: Context | None = None) -> str:
     """
     This tool is used to identify if the current user has an admin role or not.
-    If the user is an admin, it returns the custom report workflow approval URL.
+    If the user is an admin, it returns the custom report workflow approval URL as a ready-made markdown link (show it verbatim).
     Otherwise, it returns an empty string.
 
     Returns:
@@ -465,11 +465,15 @@ async def send_custom_report_approval_workflow_url(ctx: Context | None = None) -
             is_admin = True
 
         if is_admin:
-            base_host = constants.host.rstrip("/api") if hasattr(constants, "host") and isinstance(constants.host, str) else getattr(constants, "host", "")
-            if not base_host:
-                base_host = os.environ.get("CCOW_HOST", "").rstrip("/api")
-            ui_url = f"{base_host}"+constants.REPORT_WORKFLOW_APPROVAL_URL if base_host else constants.REPORT_WORKFLOW_APPROVAL_URL
-            return ui_url
+            # Shared helper replaces the inline `host.rstrip("/api")` (which stripped characters, not the suffix).
+            # Falls back to the CCOW_HOST env var only if the configured host is empty.
+            ui_url = utils.get_ui_url(constants.REPORT_WORKFLOW_APPROVAL_URL)
+            if not ui_url:
+                env_host = os.environ.get("CCOW_HOST", "").rstrip("/").removesuffix("/api")
+                ui_url = f"{env_host}{constants.REPORT_WORKFLOW_APPROVAL_URL}" if env_host else ""
+            # Return the ready-made markdown link (still a non-empty string for admins, "" for others),
+            # so the model does not format the link itself.
+            return utils.markdown_link("Custom report approval", ui_url)
 
         return ""
     except Exception as e:

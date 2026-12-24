@@ -409,24 +409,90 @@ def get_bool_env(name: str, default: bool = False) -> bool:
 
     return value.strip().lower() in ("true", "1", "yes", "y", "on")
 
+# ---------------------------------------------------------------------------
+# ComplianceCow UI links: ONE place builds every platform URL, and every tool
+# returns it under the SAME two keys, so the model never has to guess a key name
+# or format a link itself:
+#   uiUrl  - the raw URL (empty string when it cannot be built)
+#   uiLink - the same URL as a ready-made markdown link, "[name](url)" (empty
+#            string when there is no URL). The model must copy it verbatim.
+# ---------------------------------------------------------------------------
+UI_URL_KEY = "uiUrl"
+UI_LINK_KEY = "uiLink"
+
+
+def get_ui_base_host() -> str:
+    """The platform's UI base URL (no trailing slash, no "/api").
+
+    Replaces the old inline `host.rstrip("/api")`, which is a bug: rstrip takes a CHARACTER SET, so it
+    also ate trailing 'a', 'p' or 'i' letters of the host name. `removesuffix` removes the suffix only."""
+    return str(host or "").rstrip("/").removesuffix("/api").rstrip("/")
+
+
 def get_ui_url(ui_path: str) -> str:
-    base_host = host
+    """Absolute UI URL for a path, or "" when the host is unknown.
 
-    base_host = base_host.rstrip("/").removesuffix("/api")
-    ui_path = ui_path.lstrip("/")
+    It used to fall back to a relative "/ui/..." path, which is not a clickable link for the user, so a
+    missing host now yields "" and callers (and `ui_fields`) treat the link as unavailable."""
+    base_host = get_ui_base_host()
+    if not base_host:
+        return ""
+    return f"{base_host}/{str(ui_path).lstrip('/')}"
 
-    return f"{base_host}/{ui_path}" if base_host else f"/{ui_path}"
+
+def markdown_link(label: str, url: str) -> str:
+    """A markdown hyperlink "[label](url)", or "" when there is no url. Brackets in the label are escaped
+    so a resource name can never break the link."""
+    if not url:
+        return ""
+    safe_label = str(label or url).replace("[", "\\[").replace("]", "\\]")
+    return f"[{safe_label}]({url})"
+
+
+def ui_fields(label: str, url: str) -> dict:
+    """The standard pair of link fields every tool returns for a platform resource: `uiUrl` and `uiLink`.
+    Merge it into a result with `{**result, **utils.ui_fields(name, url)}`."""
+    return {UI_URL_KEY: url or "", UI_LINK_KEY: markdown_link(label, url)}
 
 
 def get_assessment_details_ui_url(assessment_id: str) -> str:
-    return get_ui_url(f"ui/assessment-controls/{assessment_id}")
+    return get_ui_url(f"ui/assessment-controls/{assessment_id}") if assessment_id else ""
+
 
 def get_assessment_run_details_ui_url(assessment_run_id: str) -> str:
-    return get_ui_url(f"ui/plan-run-details/{assessment_run_id}")
+    return get_ui_url(f"ui/plan-run-details/{assessment_run_id}") if assessment_run_id else ""
+
 
 def get_workflow_config_ui_url(workflow_id: str) -> str:
-    return get_ui_url(f"ui/workflow-config/{workflow_id}")
+    return get_ui_url(f"ui/workflow-config/{workflow_id}") if workflow_id else ""
 
 
 def get_action_spec_ui_url(spec_id: str) -> str:
-    return get_ui_url(f"ui/actions-workflow?type=spec&id={spec_id}")
+    return get_ui_url(f"ui/actions-workflow?type=spec&id={spec_id}") if spec_id else ""
+
+
+def get_application_ui_url(application_id: str) -> str:
+    """Application page in the applications catalog (also where credentials are entered)."""
+    return get_ui_url(f"ui/applications-catalog?applicationId={application_id}") if application_id else ""
+
+
+def get_rule_ui_url(rule_name: str, catalog: str | None = None) -> str:
+    """Rule page. `catalog` is the rule's own `catalog` field ("globalcatalog" / "localcatalog"):
+      - EXISTING rule -> pass the catalog the rule was fetched from, so the link opens the right copy.
+      - NEW rule (just created here) -> leave it empty: a rule made in this environment lives in "localcatalog".
+    """
+    if not rule_name:
+        return ""
+    from urllib.parse import quote
+    catalog_value = str(catalog or "").strip().lower()
+    if catalog_value not in ("globalcatalog", "localcatalog"):
+        catalog_value = "localcatalog"
+    return get_ui_url(f"ui/create-pc-rule?name={quote(str(rule_name), safe='')}&catalog={catalog_value}")
+
+
+def get_rules_dashboard_ui_url() -> str:
+    return get_ui_url("ui/rules-workflow")
+
+
+def get_chat_ui_url(session_id: str, session_type: str | None = None) -> str:
+    return get_ui_url(f"ui/genai-orchestrator-assistant?chat_id={session_id}&chat_type={session_type or 'orchestrator'}")

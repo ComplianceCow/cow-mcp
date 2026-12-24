@@ -128,6 +128,10 @@ class SimplifiedRuleVO(BaseModel):
     description: Optional[str] = ""
     readmeData: Optional[str] = ""
     catalog: Optional[str] = ""
+    # Standard link keys (same names in every tool): filled from `catalog` by utils.rule so a rule that
+    # is reused can always be shown to the user as a hyperlink.
+    uiUrl: Optional[str] = ""
+    uiLink: Optional[str] = ""
 
     model_config = {
         "extra": "ignore"

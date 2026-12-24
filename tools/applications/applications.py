@@ -1043,8 +1043,8 @@ async def create_application(
     • Explain that if this step is skipped, any future assessments, rule executions, workflows, or tasks that depend on this application are likely to fail due to missing or invalid credentials.
     • Do NOT ask the user to provide credential values (such as API Keys, Client Secrets, Passwords, Access Keys, Secret Keys, Tokens, Certificates, JSON files, etc.) in the chat.
     • Do NOT list, enumerate, or describe the required credential fields, even if they are present in the tool response.
-    • If the response contains a "redirectURL", present that URL and instruct the user to use it to complete the application setup.
-    • Always use the "redirectURL" returned by the tool response. Never display placeholder URLs.
+    • If the response contains a "uiLink" (same URL as "redirectURL"), show that markdown link verbatim and instruct the user to use it to complete the application setup.
+    • Always use the "uiLink"/"uiUrl" returned by the tool response. Never build, edit or display placeholder URLs.
 
     Instruct the user to complete the following steps in the ComplianceCow UI:
 
@@ -1301,7 +1301,9 @@ async def create_application(
             "applicationURL": application["appURL"],
             "isValidated": application.get("isValidated", False),
             "referencedCredentialIds": application.get("referencedCredentialIds") or [],
-            "redirectURL": f"{constants.COW_BASE_URL}/ui/applications-catalog?applicationId="+application["id"],
+            # redirectURL kept for compatibility; uiUrl / uiLink are the standard keys (markdown link ready to show).
+            "redirectURL": utils.get_application_ui_url(application["id"]),
+            **utils.ui_fields(application.get("credentialName") or "application", utils.get_application_ui_url(application["id"])),
             **({"applicationURLIsPlaceholder": True,
                 "note": "The application URL is a placeholder: the user replaces it with the real one on the application's page (redirectURL) when entering the credentials."}
                if url_is_placeholder else {}),
@@ -2255,10 +2257,9 @@ async def list_applications(application_name: str | None = None,application_vers
                     "isValidated": item.get("isValidated", False),
                     "referencedCredentialIds": item.get("referencedCredentialIds") or [],
                     "othersTags": item.get("othersTags") or {},
-                    "redirectURL": (
-                        f"{constants.COW_BASE_URL}"
-                        f"/ui/applications-catalog?applicationId={item.get('id')}"
-                    ),
+                    # redirectURL kept for compatibility; uiUrl / uiLink are the standard keys.
+                    "redirectURL": utils.get_application_ui_url(item.get("id")),
+                    **utils.ui_fields(item.get("credentialName") or "application", utils.get_application_ui_url(item.get("id"))),
                 }
             )
 

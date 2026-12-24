@@ -523,7 +523,8 @@ if constants.ENABLE_CCOW_API_TOOLS:
                     "next_actions": ["publish_rule", "cancel"]
                 }
 
-            return rule_response
+            # Existing rule: add uiUrl / uiLink (built from the rule's catalog field).
+            return rule.with_rule_ui_link(rule_response, rule_id)
                 
         except Exception as e:
             logger.error(traceback.format_exc())
@@ -578,7 +579,9 @@ if constants.ENABLE_CCOW_API_TOOLS:
                     "success": True,
                     "rule_name": rule_name,
                     "rule_structure": response["items"][0],
-                    "message": f"Catalog rule '{rule_name}' retrieved successfully"
+                    "message": f"Catalog rule '{rule_name}' retrieved successfully",
+                    # Existing rule: link chosen by the rule's own `catalog` field (global / local).
+                    **utils.ui_fields(rule_name, utils.get_rule_ui_url(rule_name, response["items"][0].get("catalog")))
                 }
 
             return {
@@ -622,7 +625,8 @@ if constants.ENABLE_CCOW_API_TOOLS:
                     "next_actions": ["publish_rule", "cancel"]
                 }
 
-            return rule_response
+            # Existing rule: add uiUrl / uiLink (built from the rule's catalog field).
+            return rule.with_rule_ui_link(rule_response, rule_name)
                 
         except Exception as e:
             logger.error(traceback.format_exc())
@@ -756,8 +760,10 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 header=headers
             )
 
-            base_host = constants.host.rstrip("/api") if hasattr(constants, "host") and isinstance(constants.host, str) else getattr(constants, "host", "")
-            ui_url = f"{base_host}/ui/rules-workflow" if base_host else ""
+            # Shared helpers (the old inline `host.rstrip("/api")` stripped characters, not the suffix).
+            # Link straight to the published rule; the Rules Dashboard stays available as a secondary link.
+            ui_url = utils.get_rule_ui_url(rule_name, "localcatalog")
+            dashboard_url = utils.get_rules_dashboard_ui_url()
 
             logger.debug(f"publish_rule: publish_resp: {publish_resp}\n")
 
@@ -767,7 +773,8 @@ if constants.ENABLE_CCOW_API_TOOLS:
                     "published": True,
                     "rule_info": publish_resp.get("items"),
                     "message": f"Rule '{rule_name}' published successfully",
-                    "ui_display_message": f"View your published rule on the ComplianceCow Rules Dashboard → {ui_url}"
+                    **utils.ui_fields(rule_name, ui_url),  # standard keys uiUrl / uiLink
+                    "ui_display_message": f"View your published rule: {utils.markdown_link(rule_name, ui_url)} (all rules: {utils.markdown_link('Rules Dashboard', dashboard_url)})"
                 }
 
                 if publish_resp.get("ruleId"):
@@ -825,6 +832,12 @@ if constants.ENABLE_CCOW_API_TOOLS:
 
             assessments = rule.get_assessments(params, ctx)
             logger.debug("assessment_output: {}\n".format(assessments))
+            # get_assessments returns a bare list on success (an AssessmentListVO only on error).
+            # FastMCP rejects a bare list as structured output ("structured_content must be a
+            # dict or None"), which crashed the tool whenever no assessment matched ([]).
+            # Wrap the list so the tool always returns the AssessmentListVO it declares.
+            if isinstance(assessments, list):
+                return vo.AssessmentListVO(assessments=assessments)
             return assessments
 
         except Exception as e:
@@ -1612,7 +1625,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
                             "id": asset_id,
                             "name": curr_name,
                             "message": f"Asset '{curr_name}' exists with ID '{asset_id}'.",
-                            "ui-url": f"{utils.get_assessment_details_ui_url(asset_id)}"
+                            **utils.ui_fields(curr_name, utils.get_assessment_details_ui_url(asset_id))  # standard keys uiUrl / uiLink (was "ui-url")
                         }
 
             return {
@@ -1673,7 +1686,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 "id": asset_id,
                 "name": asset_name,
                 "message": f"Asset '{asset_name}' created successfully with ID '{asset_id}'.",
-                "ui-url": f"{utils.get_assessment_details_ui_url(asset_id)}"
+                **utils.ui_fields(asset_name, utils.get_assessment_details_ui_url(asset_id))  # standard keys uiUrl / uiLink (was "ui-url")
             }
         except Exception as e:
             logger.error(traceback.format_exc())
@@ -1995,7 +2008,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
                             "name": curr_name,
                             "categoryName": item.get("categoryName"),
                             "message": f"L2 assessment '{curr_name}' exists with ID '{assessment_id}'.",
-                            "ui-url": f"{utils.get_assessment_details_ui_url(assessment_id)}"
+                            **utils.ui_fields(curr_name, utils.get_assessment_details_ui_url(assessment_id))  # standard keys uiUrl / uiLink (was "ui-url")
                         }
 
             # Fallback: fetch without name_contains filter in case backend filter behavior varies
@@ -2016,7 +2029,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
                                 "name": curr_name,
                                 "categoryName": item.get("categoryName"),
                                 "message": f"L2 assessment '{curr_name}' exists with ID '{assessment_id}'.",
-                                "ui-url": f"{utils.get_assessment_details_ui_url(assessment_id)}"
+                                **utils.ui_fields(curr_name, utils.get_assessment_details_ui_url(assessment_id))  # standard keys uiUrl / uiLink (was "ui-url")
                             }
 
             return {
@@ -8061,8 +8074,9 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
             rule_name = rule_structure["meta"]["name"]
 
             # Build UI URL
-            base_host = constants.host.rstrip("/api") if hasattr(constants, "host") and isinstance(constants.host, str) else getattr(constants, "host", "")
-            ui_url = f"{base_host}/ui/create-pc-rule?name={rule_name}&catalog=localcatalog" if base_host else ""
+            # NEW rule: it was just created in this environment, so it lives in "localcatalog"
+            # (an EXISTING rule gets its link from its own `catalog` field instead).
+            ui_url = utils.get_rule_ui_url(rule_name, "localcatalog")
                 
             #Add MCP tag to the rule with proper error handling
             try:
@@ -8102,7 +8116,8 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
                 "design_notes_info": design_notes_result,
                 "readme_info": readme_info,
                 "tag_status": tag_status,
-                "ui_url" : ui_url,
+                # Standard link keys uiUrl / uiLink replace the old "ui_url" key.
+                **utils.ui_fields(rule_name, ui_url),
                 "next_step": determine_next_action(creation_phase, completion_analysis)
             }
             
@@ -8168,7 +8183,10 @@ if constants.ENABLE_RULE_CREATION_TASK_CHAIN_PROCESS:
                     "success": True,
                     "rule_name": rule_name,
                     "rule_structure": rule_structure,  # Complete rule as dictionary
-                    "message": f"Rule '{rule_name}' retrieved successfully"
+                    "message": f"Rule '{rule_name}' retrieved successfully",
+                    # EXISTING rule: the link is built from the rule's own `catalog` field
+                    # (globalcatalog / localcatalog), so the user can open the exact rule being reused.
+                    **utils.ui_fields(rule_name, utils.get_rule_ui_url(rule_name, rule_structure.get("catalog")))
                 }
             
             else:
@@ -9354,8 +9372,9 @@ else:
             rule_name = rule_structure["meta"]["name"]
 
             # Build UI URL
-            base_host = constants.host.rstrip("/api") if hasattr(constants, "host") and isinstance(constants.host, str) else getattr(constants, "host", "")
-            ui_url = f"{base_host}/ui/create-pc-rule?name={rule_name}&catalog=localcatalog" if base_host else ""
+            # NEW rule: it was just created in this environment, so it lives in "localcatalog"
+            # (an EXISTING rule gets its link from its own `catalog` field instead).
+            ui_url = utils.get_rule_ui_url(rule_name, "localcatalog")
                 
             #Add MCP tag to the rule with proper error handling
             try:
@@ -9395,7 +9414,8 @@ else:
                 "design_notes_info": design_notes_result,
                 "readme_info": readme_info,
                 "tag_status": tag_status,
-                "ui_url" : ui_url,
+                # Standard link keys uiUrl / uiLink replace the old "ui_url" key.
+                **utils.ui_fields(rule_name, ui_url),
                 "next_step": determine_next_action(creation_phase, completion_analysis)
             }
             
@@ -9439,7 +9459,10 @@ else:
                     "success": True,
                     "rule_name": rule_name,
                     "rule_structure": rule_structure,  # Complete rule as dictionary
-                    "message": f"Rule '{rule_name}' retrieved successfully"
+                    "message": f"Rule '{rule_name}' retrieved successfully",
+                    # EXISTING rule: the link is built from the rule's own `catalog` field
+                    # (globalcatalog / localcatalog), so the user can open the exact rule being reused.
+                    **utils.ui_fields(rule_name, utils.get_rule_ui_url(rule_name, rule_structure.get("catalog")))
                 }
             
             else:
@@ -10031,7 +10054,8 @@ async def create_assessment_l2(
                 name=assessment_name,
                 categoryName=category_name
             )
-            return {"success": True, "data": assessment, "ui-url": f"{utils.get_assessment_details_ui_url(create_output.get('id'))}"}
+            # standard keys uiUrl / uiLink (was "ui-url")
+            return {"success": True, "data": assessment, **utils.ui_fields(assessment_name, utils.get_assessment_details_ui_url(create_output.get('id')))}
 
         return {"success": False, "error": utils.error_message(f"create assessment '{assessmentName}'", create_output)}
     except Exception as e:
@@ -10978,7 +11002,7 @@ if constants.ENABLE_CCOW_API_TOOLS:
                 "links": link_summary,
                 "warnings": warnings,
                 "message": f"Saved {len(links)} evidence record link(s) for assessment '{assessment_id}'.",
-                "ui-url": f"{utils.get_assessment_details_ui_url(assessment_id)}",
+                **utils.ui_fields("Assessment", utils.get_assessment_details_ui_url(assessment_id)),  # standard keys uiUrl / uiLink (was "ui-url")
             }
 
         except Exception as e:

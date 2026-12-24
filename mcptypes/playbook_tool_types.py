@@ -7,6 +7,9 @@ class BulkUseCaseSessionVO(BaseModel):
     session_id: Optional[str] = ""
     session_type: Optional[str] = ""
     chatUrl: Optional[str] = ""
+    # Standard link keys shared by all tools: raw URL + ready-made markdown link.
+    uiUrl: Optional[str] = ""
+    uiLink: Optional[str] = ""
 
     model_config = {
         "extra": "ignore"

@@ -84,6 +84,7 @@ async def list_action_specs(name: str = None, ctx: Context | None = None) -> act
                 spec_vo = actionvo.ActionSpecVO.model_validate(item)
                 if spec_vo.id:
                     spec_vo.uiUrl = utils.get_action_spec_ui_url(spec_vo.id)
+                    spec_vo.uiLink = utils.markdown_link((spec_vo.metadata.name if spec_vo.metadata and spec_vo.metadata.name else "action"), spec_vo.uiUrl)  # standard markdown link
                 items.append(spec_vo)
 
         return actionvo.ActionSpecListVO(items=items)
@@ -297,7 +298,8 @@ async def create_action_spec(
             id=spec_id,
             spec=spec_info,
             message="Action spec created successfully",
-            uiUrl=utils.get_action_spec_ui_url(spec_id) if spec_id else "",
+            uiUrl=utils.get_action_spec_ui_url(spec_id),
+            uiLink=utils.markdown_link("Action spec", utils.get_action_spec_ui_url(spec_id)),  # standard markdown link
         )
     except Exception as e:
         logger.error(traceback.format_exc())
@@ -580,7 +582,8 @@ async def update_action_spec(
             id=spec_id,
             spec=spec_info,
             message="Action spec updated successfully",
-            uiUrl=utils.get_action_spec_ui_url(target_id) if target_id else "",
+            uiUrl=utils.get_action_spec_ui_url(target_id),
+            uiLink=utils.markdown_link("Action spec", utils.get_action_spec_ui_url(target_id)),  # standard markdown link
         )
     except Exception as e:
         logger.error(traceback.format_exc())
@@ -1274,7 +1277,7 @@ async def get_assessment_run_details(
                 "assessmentId": assessment_id,
                 "controls": controls,
                 "assessmentRunStatus": run_status,
-                "ui-url": f"{utils.get_assessment_run_details_ui_url(assessment_run_id)}"
+                **utils.ui_fields("Assessment run", utils.get_assessment_run_details_ui_url(assessment_run_id))  # standard keys uiUrl / uiLink (was "ui-url")
             },
         }
 

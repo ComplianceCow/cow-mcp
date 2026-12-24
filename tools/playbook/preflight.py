@@ -61,9 +61,13 @@ def summarize(identity: dict, apps: list[dict] | None, scopes: list[dict] | None
     apps, scopes, plans, categories, configs, bindings, app_configs = (rows or [] for rows in (apps, scopes, plans, categories, configs, bindings, app_configs))
     bound = {_name(b) for b in bindings}
 
-    applications = [{"name": _name(a), "type": app_type(a), "credentialType": a.get("credentialType"), "validated": bool(a.get("isValidated"))} for a in apps]
-    assessments = [{"name": _name(p), "id": _id(p), "level": "L1 asset" if p.get("type") == "integration" else "L2/L3 assessment", "category": p.get("categoryName")} for p in plans]
-    workflows = [{"name": _name(c), "id": _id(c), "hasBinding": _name(c) in bound} for c in configs]
+    # Every existing resource carries the standard uiUrl / uiLink so it can be shown as a hyperlink wherever it is mentioned.
+    applications = [{"name": _name(a), "type": app_type(a), "credentialType": a.get("credentialType"), "validated": bool(a.get("isValidated")),
+                     **utils.ui_fields(_name(a), utils.get_application_ui_url(_id(a)))} for a in apps]
+    assessments = [{"name": _name(p), "id": _id(p), "level": "L1 asset" if p.get("type") == "integration" else "L2/L3 assessment", "category": p.get("categoryName"),
+                    **utils.ui_fields(_name(p), utils.get_assessment_details_ui_url(_id(p)))} for p in plans]
+    workflows = [{"name": _name(c), "id": _id(c), "hasBinding": _name(c) in bound,
+                  **utils.ui_fields(_name(c), utils.get_workflow_config_ui_url(_id(c)))} for c in configs]
     scope_rows = [{"name": _name(s), "id": _id(s), "status": s.get("status")} for s in scopes]
 
     by_type: dict[str, list[str]] = {}
@@ -73,6 +77,8 @@ def summarize(identity: dict, apps: list[dict] | None, scopes: list[dict] | None
     notes: list[str] = []
     if "availableApplicationTypes" not in failed:
         notes.append("availableApplicationTypes are the only types this tenant can create applications of, with their credential types. A type a design needs that is not listed is not installed here: say so, and give its credential type as unverified.")
+    if applications or assessments or workflows:
+        notes.append("Every application, assessment and workflow listed has uiUrl / uiLink: whenever you mention one that exists or is reused (in a plan, a table or a summary) show its uiLink verbatim.")
     if applications:
         notes.append("Applications exist. A design step may reuse one only when both its name and its type match; the same name with another type, or the right type under another name, is a conflict to settle before creating (see applicationsByType).")
     unvalidated = [a["name"] for a in applications if not a["validated"] and a["type"] != "NoCredApp"]
@@ -222,5 +228,5 @@ async def describe_assessments(names: list[str], ctx: Context | None = None) -> 
         if rows is None:
             failed.append(name)
             continue
-        out[name] = {"id": _id(plan), "level": "L1 asset" if plan.get("type") == "integration" else "L2/L3 assessment", **control_tree(rows)}
+        out[name] = {"id": _id(plan), **utils.ui_fields(name, utils.get_assessment_details_ui_url(_id(plan))), "level": "L1 asset" if plan.get("type") == "integration" else "L2/L3 assessment", **control_tree(rows)}
     return {"success": True, "assessments": out, "notFound": not_found, "lookupFailed": failed}

@@ -180,21 +180,18 @@ async def assit_create_assessment(yaml_content: str, ctx: Context | None = None)
             # Extract assessment ID from response
             assessment_id = resp.get("id", "")
             
-            # Build UI URL
-            ui_url = ""
-            try:
-                base_host = constants.host.rstrip("/api") if hasattr(constants, "host") and isinstance(constants.host, str) else getattr(constants, "host", "")
-                ui_url = f"{base_host}/ui/assessment-controls/{assessment_id}" if base_host and assessment_id else ""
-            except Exception:
-                ui_url = ""
-            
+            # Build UI URL with the shared helper (the old inline `host.rstrip("/api")` stripped
+            # characters, not the "/api" suffix, and could corrupt the host name).
+            ui_url = utils.get_assessment_details_ui_url(assessment_id)
+
             if assessment_id:
                 logger.info(f"Assessment created successfully with ID: {assessment_id}")
             if ui_url:
                 logger.info(f"Assessment created URL: {ui_url}")
             
             # Return successful response with URL and category name
-            return {"success": True, "data": resp, "url": ui_url, "categoryName": category_name}
+            # Standard link keys (uiUrl / uiLink) replace the old inconsistent "url" key.
+            return {"success": True, "data": resp, **utils.ui_fields(str(name).strip(), ui_url), "categoryName": category_name}
         
         # Fallback: wrap unexpected response type
         logger.error("create_assessment error: Unexpected response type: {}\n".format(type(resp)))

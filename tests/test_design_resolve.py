@@ -153,7 +153,10 @@ class Overall(unittest.TestCase):
 
     def test_the_ids_of_the_existing_assessments_of_the_design_are_returned(self):
         got = r.resolve(doc(control("c", "New", "3.3")), TENANT)
-        self.assertEqual(got["assessments"], [{"name": "Okta Inventory", "id": "p1"}])
+        self.assertEqual([(a["name"], a["id"]) for a in got["assessments"]], [("Okta Inventory", "p1")])
+        # Existing assessments carry the standard uiUrl / uiLink so the plan can link to them.
+        self.assertTrue(got["assessments"][0]["uiUrl"].endswith("/ui/assessment-controls/p1"))
+        self.assertEqual(got["assessments"][0]["uiLink"], f'[Okta Inventory]({got["assessments"][0]["uiUrl"]})')
 
     def test_an_assessment_the_design_does_not_mention_is_left_out(self):
         got = r.resolve(doc(app("x", "Okta app", "OktaConnector")), TENANT)

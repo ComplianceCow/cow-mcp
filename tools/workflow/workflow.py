@@ -3,7 +3,7 @@ import re
 import traceback
 import base64
 import asyncio
-from typing import List
+from typing import Any, List
 from typing import Tuple
 import base64
 
@@ -23,6 +23,13 @@ from tools.workflow import plan_inputs
 from tools.workflow import rule_lookup
 import yaml
 from fastmcp import Context
+
+
+def _workflow_name_of(item: Any) -> str:
+    """Display name of a workflow row/detail, used as the label of its markdown link."""
+    if not isinstance(item, dict):
+        return ""
+    return str(item.get("name") or (item.get("metadata") or {}).get("name") or (item.get("meta") or {}).get("name") or "")
 
 
 @mcp.tool()
@@ -738,7 +745,7 @@ async def create_workflow(workflow_yaml: str, ctx: Context | None = None, readme
         if not spec_id:
             msg = f"Workflow created (ID: {workflow_id})."
             if ui_url:
-                msg += f" UI: {ui_url}"
+                msg += f" UI: {utils.markdown_link(workflow_name, ui_url)}"  # standard markdown link (no model-side formatting)
             return msg
 
         # Create Workflow Binding using the same name/description
@@ -773,12 +780,12 @@ async def create_workflow(workflow_yaml: str, ctx: Context | None = None, readme
         if not binding_id:
             msg = f"Workflow created (ID: {workflow_id})."
             if ui_url:
-                msg += f" UI: {ui_url}"
+                msg += f" UI: {utils.markdown_link(workflow_name, ui_url)}"  # standard markdown link (no model-side formatting)
             return msg
 
         msg = f"Workflow created (ID: {workflow_id})."
         if ui_url:
-            msg += f" UI: {ui_url}"
+            msg += f" UI: {utils.markdown_link(workflow_name, ui_url)}"  # standard markdown link (no model-side formatting)
         return msg
 
     except Exception as e:
@@ -809,7 +816,8 @@ async def list_workflows(ctx: Context | None = None) -> list | str:
             for item in output["items"]:
                 utils.trimWorkflowDetails(item)
                 workflow_id = (item.get("status") or {}).get("id") or item.get("id") or ""
-                item["uiUrl"] = utils.get_workflow_config_ui_url(workflow_id) if workflow_id else ""
+                # Standard link keys: uiUrl (raw) + uiLink (markdown).
+                item.update(utils.ui_fields(_workflow_name_of(item), utils.get_workflow_config_ui_url(workflow_id)))
                 # utils.deleteKey(item,"domainId")
                 # utils.deleteKey(item,"orgId")
                 # utils.deleteKey(item,"groupId")
@@ -848,7 +856,8 @@ async def get_workflow_by_name(name: str, ctx: Context | None = None) -> dict | 
             if len(output["items"]) > 0:
                 item = output["items"][0]
                 workflow_id = (item.get("status") or {}).get("id") or item.get("id") or ""
-                item["uiUrl"] = utils.get_workflow_config_ui_url(workflow_id) if workflow_id else ""
+                # Standard link keys: uiUrl (raw) + uiLink (markdown).
+                item.update(utils.ui_fields(_workflow_name_of(item), utils.get_workflow_config_ui_url(workflow_id)))
                 return item
             return "No workflow found with the given name"
         return utils.error_message("get workflow by name", None)
@@ -873,7 +882,8 @@ async def fetch_workflow_details(id:str, ctx: Context | None = None) -> dict | s
             logger.error("fetch_workflow_details error: {}\n".format(output))
             return utils.error_message("fetch workflow details", output)
         if isinstance(output, dict):
-            output["uiUrl"] = utils.get_workflow_config_ui_url(id) if id else ""
+            # Standard link keys: uiUrl (raw) + uiLink (markdown).
+            output.update(utils.ui_fields(_workflow_name_of(output), utils.get_workflow_config_ui_url(id)))
         return output
     except Exception as e:
         logger.error(traceback.format_exc())
@@ -1414,7 +1424,7 @@ async def find_rule_by_name(name: str, ctx: Context | None = None) -> dict:
     created), "missing", or "unchecked" when a lookup failed. When found it also returns what the two services hold about the rule: purpose, description, appTypes (the
     application types the rule and its tasks need, lower case, `nocredapp` needs no credential), discoverable (whether get_rules_summary lists it; null for a rule found only in
     the tenant), catalogScope ("global" for a rule the platform publishes, "local" for one made in this environment), unvetted (true for a local rule with no README: it was made here, not
-    published by the platform, and nothing documents what it outputs, so it is never adopted as an existing rule), inputs ({name, type, required}), outputs ({name, type, description}) and readme (the README text, or null when the rule has none: many rules do not).
+    published by the platform, and nothing documents what it outputs, so it is never adopted as an existing rule), uiUrl / uiLink (the rule's page; uiLink is a ready-made markdown link built from the rule's catalog field: show it verbatim EVERY time you mention this rule, including in a plan the user must confirm), inputs ({name, type, required}), outputs ({name, type, description}) and readme (the README text, or null when the rule has none: many rules do not).
     lookupFailed names a service ("tenant" or "catalog") that could not be read: what only it holds, for example the README, is then unknown, not absent. Call the tool again.
     """
     tenant = await utils.make_GET_API_call_to_CCow(constants.URL_WORKFLOW_PREBUILD_RULES, ctx, query_params={"name": name})

@@ -37,7 +37,7 @@ async def create_assessment_with_yaml(yaml_content: str, ctx: Context | None = N
         yaml_content: YAML string defining the assessment structure with metadata (including name and categoryName) and planControls
         
     Returns:
-        Dict with success status, assessment data, UI URL, category name, or error details
+        Dict with success status, assessment data, uiUrl / uiLink (standard link keys), category name, or error details
     """
     try:
         logger.info("create_assessment_with_yaml: \n")
@@ -175,21 +175,18 @@ async def create_assessment_with_yaml(yaml_content: str, ctx: Context | None = N
             # Extract assessment ID from response
             assessment_id = resp.get("id", "")
             
-            # Build UI URL
-            ui_url = ""
-            try:
-                base_host = constants.host.rstrip("/api") if hasattr(constants, "host") and isinstance(constants.host, str) else getattr(constants, "host", "")
-                ui_url = f"{base_host}/ui/assessment-controls/{assessment_id}" if base_host and assessment_id else ""
-            except Exception:
-                ui_url = ""
-            
+            # Build UI URL with the shared helper (the old inline `host.rstrip("/api")` stripped
+            # characters, not the "/api" suffix, and could corrupt the host name).
+            ui_url = utils.get_assessment_details_ui_url(assessment_id)
+
             if assessment_id:
                 logger.info(f"Assessment created successfully with ID: {assessment_id}")
             if ui_url:
                 logger.info(f"Assessment created URL: {ui_url}")
             
             # Return successful response with URL and category name
-            return {"success": True, "data": resp, "url": ui_url, "categoryName": category_name}
+            # Standard link keys (uiUrl / uiLink) replace the old inconsistent "url" key.
+            return {"success": True, "data": resp, **utils.ui_fields(str(name).strip(), ui_url), "categoryName": category_name}
         
         # Fallback: wrap unexpected response type
         logger.error("create_assessment_with_yaml error: Unexpected response type: {}\n".format(type(resp)))
@@ -277,7 +274,8 @@ async def create_assessment(
                 name=assessment_name,
                 categoryName=category_name
             )
-            return {"success": True, "data": assessment, "ui-url": f"{utils.get_assessment_details_ui_url(create_output.get('id'))}"}
+            # Standard link keys: uiUrl (raw) + uiLink (markdown) - replaces the old "ui-url" key.
+            return {"success": True, "data": assessment, **utils.ui_fields(assessment_name, utils.get_assessment_details_ui_url(create_output.get('id')))}
 
         return {"success": False, "error": utils.error_message("create assessment", create_output)}
     except Exception as e:
@@ -3549,7 +3547,8 @@ async def check_assessment_exist(assessmentName: str, ctx: Context | None = None
             - name (str | None): Matched assessment name if exists, None otherwise.
             - categoryName (str | None): Category name if exists, None otherwise.
             - message (str): Informative status message.
-            - ui-url (str | None): UI URL for the assessment if exists.
+            - uiUrl (str): UI URL for the assessment if it exists.
+            - uiLink (str): the same URL as a ready-made markdown link; show it to the user verbatim.
     """
     try:
         logger.info(f"check_assessment_exist: assessmentName={assessmentName}\n")
@@ -3580,7 +3579,8 @@ async def check_assessment_exist(assessmentName: str, ctx: Context | None = None
                         "name": curr_name,
                         "categoryName": item.get("categoryName"),
                         "message": f"Assessment '{curr_name}' exists with ID '{assessment_id}'.",
-                        "ui-url": f"{utils.get_assessment_details_ui_url(assessment_id)}"
+                        # Standard link keys: uiUrl (raw) + uiLink (markdown) - replaces the old "ui-url" key.
+                        **utils.ui_fields(curr_name, utils.get_assessment_details_ui_url(assessment_id))
                     }
 
         return {
