@@ -1,4 +1,5 @@
 from pydantic import BaseModel, Field
+from mcptypes.error_type import StructuredError
 from typing import List, Optional
 from enum import Enum
     
@@ -183,7 +184,7 @@ class WorkflowRuleVO(BaseModel):
 
 class WorkflowRuleListVO(BaseModel):
     rules: Optional[list[WorkflowRuleVO]] = None
-    error: Optional[str] = ""
+    error: Optional[StructuredError | str] = ""
 
 class WorkflowPredefinedVariableVO(BaseModel):
     id: Optional[str] = ""

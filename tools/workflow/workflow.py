@@ -297,6 +297,97 @@ async def list_workflow_rules(ctx: Context | None = None) -> vo.WorkflowRuleList
         logger.error("workflow rules: {}\n".format(e))
         return vo.WorkflowRuleListVO(error=utils.error_message("list workflow rules", e))
 
+def _unpublished_rule_rows(tenant_items, catalog_items) -> list[dict]:
+    """The catalog rules that the tenant has not published, each shaped like a row of list_workflow_rules. A catalog rule has no id and no application scope until it is published."""
+    published = {i.get("name") for i in tenant_items or [] if isinstance(i, dict)}
+    seen: set[str] = set()
+    rows = []
+    for item in catalog_items or []:
+        if not isinstance(item, dict):
+            continue
+        meta, spec = item.get("meta") or {}, item.get("spec") or {}
+        name = meta.get("name")
+        if not name or name in published or name in seen:
+            continue
+        seen.add(name)
+        metas = [m for m in spec.get("inputsMeta__") or [] if isinstance(m, dict) and m.get("name")]
+        inputs = [{"name": m["name"], "description": m.get("explanation") or "", "type": m.get("dataType") or "", "isrequired": bool(m.get("required")), "format": ""} for m in metas]
+        inputs += [{"name": n, "description": "", "type": "", "isrequired": False, "format": ""} for n in (spec.get("inputs") or {}) if n not in {m["name"] for m in metas}]
+        detail = {m["name"]: m for m in spec.get("outputsMeta__") or [] if isinstance(m, dict) and m.get("name")}
+        names = [m.split(":=")[0].removeprefix("*.Output.") for m in spec.get("ioMap") or [] if m.startswith("*.Output.")]
+        outputs = [{"name": n, "description": detail.get(n, {}).get("description") or "", "type": detail.get(n, {}).get("dataType") or "", "format": ""} for n in dict.fromkeys(names + list(detail))]
+        rows.append({"id": "", "name": name, "description": meta.get("description") or meta.get("purpose") or "", "ruleInputs": inputs, "ruleOutputs": outputs, "appScopeName": ""})
+    return rows
+
+@mcp.tool(annotations=utils.tool_annotations("List Unpublished Workflow Rules", read_only=True))
+async def list_unpublished_workflow_rules(ctx: Context | None = None) -> vo.WorkflowRuleListVO:
+    """
+    Retrieve the workflow rules that exist in the rule catalog but are not yet published in the tenant.
+
+    Use it together with list_workflow_rules, which lists only the published rules. A rule listed here is made available when a workflow that uses it is created.
+
+    Returns (same shape as list_workflow_rules):
+        - rules (list[WorkflowRuleVO]): unpublished rules with input/output specifications
+            - id (str): empty, an unpublished rule has no id yet
+            - name (str)
+            - description (str)
+            - ruleInputs: [list[WorkflowRuleInputsVO]]
+            - ruleOutputs: [list[WorkflowRuleOutputsVO]]
+        - error (Optional[str]): An error message if any issues occurred during retrieval.
+    """
+    try:
+        logger.info("list_unpublished_workflow_rules: \n")
+
+        tenant = await utils.make_API_call_to_CCow_and_get_response(f"{constants.URL_WORKFLOW_PREBUILD_RULES}?type=rule", "GET", ctx=ctx)
+        error = utils.build_structured_error(tenant, "workflow:list_unpublished_workflow_rules")
+        if error:
+            logger.error("unpublished rules, tenant error: {}\n".format(tenant))
+            return vo.WorkflowRuleListVO(error=error)
+
+        catalog = await utils.make_API_call_to_CCow_and_get_response(f"{constants.URL_FETCH_RULES}?tags=MCP-WORKFLOW", "GET", ctx=ctx)
+        error = utils.build_structured_error(catalog, "workflow:list_unpublished_workflow_rules")
+        if error:
+            logger.error("unpublished rules, catalog error: {}\n".format(catalog))
+            return vo.WorkflowRuleListVO(error=error)
+
+        rows = _unpublished_rule_rows(tenant.get("items"), catalog.get("items"))
+        return vo.WorkflowRuleListVO(rules=[vo.WorkflowRuleVO.model_validate(r) for r in rows])
+    except Exception as e:
+        logger.error(traceback.format_exc())
+        return vo.WorkflowRuleListVO(error=utils.build_structured_error(utils.error_message("list unpublished workflow rules", e), "workflow:list_unpublished_workflow_rules"))
+
+@mcp.tool(annotations=utils.tool_annotations("Get Unpublished Workflow Rule README", read_only=True))
+async def get_unpublished_workflow_rule_readme(name: str, ctx: Context | None = None) -> dict:
+    """
+    Fetch the README of a rule returned by list_unpublished_workflow_rules. Read it to learn what the rule does, what it needs and what it outputs before using it in a workflow.
+
+    Args:
+        name (str): The exact rule name
+
+    Returns:
+        - success (bool)
+        - name (str)
+        - readme (str | None): The README text. None when the rule has no README.
+        - error (str): Why it failed, when success is false.
+    """
+    name = (name or "").strip()
+    if not name:
+        return {"success": False, "error": "Give the name of the rule."}
+    try:
+        logger.info(f"get_unpublished_workflow_rule_readme: '{name}'\n")
+        output = await utils.make_API_call_to_CCow_and_get_response(constants.URL_FETCH_RULES, "GET", {"name": name, "include_read_me": "true"}, ctx=ctx)
+        error = utils.build_structured_error(output, "workflow:get_unpublished_workflow_rule_readme")
+        if error:
+            logger.error("unpublished rule readme error: {}\n".format(output))
+            return {"success": False, "name": name, "error": error}
+        items = output.get("items") or []
+        encoded = items[0].get("readmeData") if items else None
+        readme = base64.b64decode(encoded).decode("utf-8", errors="replace") if encoded else None
+        return {"success": True, "name": name, "readme": readme}
+    except Exception as e:
+        logger.error(traceback.format_exc())
+        return {"success": False, "name": name, "error": utils.build_structured_error(utils.error_message(f"fetch the README of rule '{name}'", e), "workflow:get_unpublished_workflow_rule_readme")}
+
 @mcp.tool()
 async def fetch_workflow_rule(name: str, ctx: Context | None = None) -> vo.WorkflowRuleListVO:
     """
