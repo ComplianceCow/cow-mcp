@@ -47,6 +47,25 @@ def _step(step: dict, action: str, reason: str = "", existing_id: str | None = N
     return out
 
 
+def _existing_links(step: dict, result: dict, tenant: dict) -> dict:
+    """uiUrl / uiLink of the EXISTING resource a step adopts or conflicts with; {} when the step creates something new
+    (a new object has no page yet - the build returns its link once it exists)."""
+    kind, name = step.get("type"), str(step.get("name") or "")
+    config = step.get("config") if isinstance(step.get("config"), dict) else {}
+    refs = step.get("refs") if isinstance(step.get("refs"), dict) else {}
+    if kind == "create_application" and result.get("existingId"):
+        return utils.ui_fields(name, utils.get_application_ui_url(result["existingId"]))
+    if kind == "create_control":
+        held = (tenant.get("assessments") or {}).get(config.get("assessmentName"))
+        if held and held.get("id"):  # a control lives in its assessment: link to that existing assessment
+            return utils.ui_fields(config.get("assessmentName"), utils.get_assessment_details_ui_url(held["id"]))
+    if kind == "create_rule" and result.get("action") == ADOPT:
+        found = (tenant.get("rules") or {}).get(refs.get("rule") or name) or {}
+        if found.get(utils.UI_URL_KEY):
+            return {utils.UI_URL_KEY: found[utils.UI_URL_KEY], utils.UI_LINK_KEY: found.get(utils.UI_LINK_KEY, "")}
+    return {}
+
+
 def resolve(doc: dict, tenant: dict) -> dict:
     """tenant: {applications: [{id, name, type, validated}], availableTypes: [names] | None, scopes: {name: id}, categories: [names] | None,
     assessments: {name: {id, controls: [{number, name, id}]}}, rules: {name: {where}}, workflows: {name: id}, chains: {blueprint folder: [workflow names] | None}}."""
@@ -157,8 +176,15 @@ def resolve(doc: dict, tenant: dict) -> dict:
             if bad:
                 results[s["id"]]["note"] = "depends on a step that is not resolved: " + ", ".join(bad)
 
+    # Every EXISTING resource a step reuses or clashes with carries uiUrl / uiLink (standard keys), so the plan
+    # shown to the user for confirmation lets them open each existing application, assessment and rule.
+    for s in steps:
+        r = results.get(s.get("id"))
+        if r:
+            r.update(_existing_links(s, r, tenant))
+
     mentioned = {(s.get("config") or {}).get("assessmentName") for s in steps if (s.get("config") or {}).get("assessmentName")}
-    assessments = [{"name": n, "id": a["id"]} for n, a in (tenant.get("assessments") or {}).items() if n in mentioned]
+    assessments = [{"name": n, "id": a["id"], **utils.ui_fields(n, utils.get_assessment_details_ui_url(a["id"]))} for n, a in (tenant.get("assessments") or {}).items() if n in mentioned]
     ordered = [results[s["id"]] for s in steps if s.get("id") in results]
     counts = {a: sum(1 for r in ordered if r["action"] == a) for a in (ADOPT, CREATE, CONFLICT, BLOCKED)}
     return {
@@ -202,7 +228,7 @@ async def snapshot(doc: dict, ctx: Context | None) -> dict:
         from tools.workflow import workflow
         if names:
             found = await workflow.find_rules_by_name(list(names), ctx)
-            rules = {n: {"where": (r or {}).get("where")} for n, r in ((found or {}).get("rules") or {}).items()}
+            rules = {n: {"where": (r or {}).get("where"), utils.UI_URL_KEY: (r or {}).get(utils.UI_URL_KEY, ""), utils.UI_LINK_KEY: (r or {}).get(utils.UI_LINK_KEY, "")} for n, r in ((found or {}).get("rules") or {}).items()}
         for folder in sorted({(s.get("refs") or {}).get("workflow") for s in steps if s.get("type") == "create_workflow" and (s.get("refs") or {}).get("workflow")}):
             report = await workflow.inspect_workflow_blueprint(folder, ctx=ctx)
             order = ((report or {}).get("chain") or {}).get("order")
@@ -238,7 +264,7 @@ async def resolve_design(design_id: str, ctx: Context | None = None) -> dict:
 
     Returns:
         ready (no conflict and nothing blocked), counts, conflicts, blockers, risks (new rules are unproven until run), credentialsNeeded (applications that exist unvalidated or will be created, whose credentialType is the one the design chose and otherCredentialTypes the others the platform offers for that application type, so the user is asked which credential they hold; whose
-        credentials a person must enter in the platform), valuesNeeded (what a person must give for the workflow blueprints: the assessment inputs they read, with the addresses their samples name), assessments (the ids of the design's assessments that exist, to verify them after the build) and steps (every step with its action, reason and existingId). A design may be approved for an unattended build only when ready is true.
+        credentials a person must enter in the platform), valuesNeeded (what a person must give for the workflow blueprints: the assessment inputs they read, with the addresses their samples name), assessments (the ids of the design's assessments that exist, to verify them after the build) and steps (every step with its action, reason and existingId; a step that reuses an existing application, assessment/control or rule also carries uiUrl and uiLink: show that uiLink verbatim next to the step in the plan the user confirms). A design may be approved for an unattended build only when ready is true.
     """
     domain = preflight.identity_of(ctx).get("domainName")
     stored = design_store.load(design_id, domain)

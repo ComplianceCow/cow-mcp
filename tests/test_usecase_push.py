@@ -392,10 +392,11 @@ class TheTools(unittest.IsolatedAsyncioTestCase):
     async def test_a_file_that_is_not_a_use_case_is_refused_before_anything_is_sent(self):
         patch, posts = self.backend()
         with patch:
-            with self.assertRaises(Exception):
-                await tools.push_use_case("kind: Rule\n")
-            with self.assertRaises(Exception):
-                await tools.validate_use_case_yaml("kind: Rule\n")
+            pushed = await tools.push_use_case("kind: Rule\n")
+            checked = await tools.validate_use_case_yaml("kind: Rule\n")
+        self.assertEqual((pushed["pushed"], pushed["valid"], checked["valid"]), (False, False, False))
+        self.assertIn("kind must be UseCase", pushed["problem"])
+        self.assertIn("kind must be UseCase", checked["validation_errors"][0])
         self.assertEqual(self.hits, [])
 
 

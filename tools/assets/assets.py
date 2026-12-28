@@ -34,7 +34,7 @@ async def list_all_assets(ctx: Context | None = None) -> vo.AssetListVO:
         
         if isinstance(output, str) or  "error" in output:
             logger.error("list_all_assets error: {}\n".format(output))
-            return vo.AssetListVO(error="Facing internal error")
+            return vo.AssetListVO(error=utils.error_message("list the assets", output))
         
         assets: list[vo.AssetVO]=[]
         for item in output["items"]:
@@ -47,7 +47,7 @@ async def list_all_assets(ctx: Context | None = None) -> vo.AssetListVO:
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_all_assets error: {}\n".format(e))
-        return vo.AssetListVO(error="Facing internal error")
+        return vo.AssetListVO(error=utils.error_message("list the assets", e))
 
 @mcp.tool()
 async def fetch_assets_summary(id: str, ctx: Context | None = None) -> vo.AssestsSummaryVO:
@@ -75,7 +75,7 @@ async def fetch_assets_summary(id: str, ctx: Context | None = None) -> vo.Assest
         
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_assets_summary error: {}\n".format(output))
-            return vo.AssestsSummaryVO(error="Facing internal error")
+            return vo.AssestsSummaryVO(error=utils.error_message("fetch assets summary", output))
         
         logger.debug("output: {}\n".format(json.dumps(output)))
         output = vo.AssestsSummaryVO.model_validate(output)
@@ -83,7 +83,7 @@ async def fetch_assets_summary(id: str, ctx: Context | None = None) -> vo.Assest
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_assets_summary error: {}\n".format(e))
-        return vo.AssestsSummaryVO(error="Facing internal error")
+        return vo.AssestsSummaryVO(error=utils.error_message("fetch assets summary", e))
 
 @mcp.tool()
 async def fetch_resource_types(id: str, page: int=1, pageSize: int=0, ctx: Context | None = None) -> dict:
@@ -129,7 +129,7 @@ async def fetch_resource_types(id: str, page: int=1, pageSize: int=0, ctx: Conte
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_resource_types error: {}\n".format(output))
-            return vo.ResourceTypeListVO(error="Facing internal error")
+            return vo.ResourceTypeListVO(error=utils.error_message("fetch resource types", output))
     
         resourceTypes : list[vo.ResourceTypeVO] = []
         for item in output["items"]:
@@ -140,7 +140,7 @@ async def fetch_resource_types(id: str, page: int=1, pageSize: int=0, ctx: Conte
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_resource_types error: {}\n".format(e))
-        return vo.ResourceTypeListVO(error="Facing internal error")
+        return vo.ResourceTypeListVO(error=utils.error_message("fetch resource types", e))
 
 @mcp.tool()
 async def fetch_checks(id: str, resourceType: str, page: int=1, pageSize: int=0, complianceStatus: str="", ctx: Context | None = None) -> vo.ChecksListVO:
@@ -204,7 +204,7 @@ async def fetch_checks(id: str, resourceType: str, page: int=1, pageSize: int=0,
         
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_checks error: {}\n".format(output))
-            return vo.ChecksListVO(error="Facing internal error")
+            return vo.ChecksListVO(error=utils.error_message("fetch checks", output))
         
         checks: list[vo.CheckVO] = []
         for item in output["items"]:
@@ -218,7 +218,7 @@ async def fetch_checks(id: str, resourceType: str, page: int=1, pageSize: int=0,
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_checks error: {}\n".format(e))
-        return vo.ChecksListVO(error="Facing internal error")
+        return vo.ChecksListVO(error=utils.error_message("fetch checks", e))
 
 @mcp.tool()
 async def fetch_resources(id: str, resourceType: str, page: int=1, pageSize: int=0, complianceStatus: str="", ctx: Context | None = None) -> vo.ResourceListVO:
@@ -283,7 +283,7 @@ async def fetch_resources(id: str, resourceType: str, page: int=1, pageSize: int
         
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_resources error: {}\n".format(output))
-            return vo.ResourceListVO(error="Facing internal error")
+            return vo.ResourceListVO(error=utils.error_message("fetch resources", output))
 
         output=utils.formatResources(output,True)
         resources: list[vo.ResourceVO] = []
@@ -299,7 +299,7 @@ async def fetch_resources(id: str, resourceType: str, page: int=1, pageSize: int
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_resources error: {}\n".format(e))
-        return vo.ResourceListVO(error="Facing internal error")
+        return vo.ResourceListVO(error=utils.error_message("fetch resources", e))
 
 @mcp.tool()
 async def fetch_resources_by_check_name(id: str,  checkName: str, page: int=1, pageSize: int=0, ctx: Context | None = None) -> vo.ResourceListVO:
@@ -349,7 +349,7 @@ async def fetch_resources_by_check_name(id: str,  checkName: str, page: int=1, p
         logger.debug("output: {}\n".format(json.dumps(output)))
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_resources_by_check_name error: {}\n".format(output))
-            return vo.ResourceListVO(error="Facing internal error")
+            return vo.ResourceListVO(error=utils.error_message("fetch resources by check name", output))
         
         resources: list[vo.ResourceVO] = []
         for item in output["items"]:
@@ -361,7 +361,7 @@ async def fetch_resources_by_check_name(id: str,  checkName: str, page: int=1, p
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_resources_by_check_name error: {}\n".format(e))
-        return vo.ResourceListVO(error="Facing internal error")
+        return vo.ResourceListVO(error=utils.error_message("fetch resources by check name", e))
     
 
 # @mcp.tool()
@@ -407,7 +407,7 @@ async def fetch_resource_types_summary(id: str, ctx: Context | None = None) -> d
         for output in responses:
             if isinstance(output, str) or  "error" in output:
                 logger.error("fetch_resource_types_summary error: {}\n".format(output))
-                return vo.ResourceListVO(error="Facing internal error")
+                return vo.ResourceListVO(error=utils.error_message("fetch resource types summary", output))
             if total_items is None:
                 total_items = output.get("totalItems")
             for item in output.get("items", []):
@@ -419,7 +419,7 @@ async def fetch_resource_types_summary(id: str, ctx: Context | None = None) -> d
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_resource_types_summary error: {}\n".format(e))
-        return vo.ResourceListVO(error="Facing internal error")
+        return vo.ResourceListVO(error=utils.error_message("fetch resource types summary", e))
 
 @mcp.tool()
 async def fetch_checks_summary(id: str, resourceType: str, ctx: Context | None = None) -> vo.CheckSummaryVO:
@@ -456,13 +456,13 @@ async def fetch_checks_summary(id: str, resourceType: str, ctx: Context | None =
         logger.debug("output: {}\n".format(json.dumps(output)))
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_checks_summary error: {}\n".format(output))
-            return vo.CheckSummaryVO(error="Facing internal error")
+            return vo.CheckSummaryVO(error=utils.error_message("fetch checks summary", output))
 
         return vo.CheckSummaryVO.model_validate(output)
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_checks_summary error: {}\n".format(e))
-        return vo.CheckSummaryVO(error="Facing internal error")
+        return vo.CheckSummaryVO(error=utils.error_message("fetch checks summary", e))
     
 @mcp.tool()
 async def fetch_resources_summary(id: str, resourceType: str, ctx: Context | None = None) -> vo.ResourceSummaryVO:
@@ -499,13 +499,13 @@ async def fetch_resources_summary(id: str, resourceType: str, ctx: Context | Non
         logger.debug("output: {}\n".format(json.dumps(output)))
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_checks_summary error: {}\n".format(output))
-            return vo.ResourceSummaryVO(error="Facing internal error")
+            return vo.ResourceSummaryVO(error=utils.error_message("fetch resources summary", output))
 
         return vo.ResourceSummaryVO.model_validate(output)
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_resources_summary error: {}\n".format(e))
-        return vo.ResourceSummaryVO(error="Facing internal error")
+        return vo.ResourceSummaryVO(error=utils.error_message("fetch resources summary", e))
 
 @mcp.tool()
 async def fetch_resources_by_check_name_summary(id: str, resourceType: str, check: str, ctx: Context | None = None) -> vo.ResourceSummaryVO:
@@ -545,10 +545,10 @@ async def fetch_resources_by_check_name_summary(id: str, resourceType: str, chec
         logger.debug("output: {}\n".format(json.dumps(output)))
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_checks_summary error: {}\n".format(output))
-            return vo.ResourceSummaryVO(error="Facing internal error")
+            return vo.ResourceSummaryVO(error=utils.error_message("fetch resources by check name summary", output))
         return vo.ResourceSummaryVO.model_validate(output)
     
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_resources_by_check_name_summary error: {}\n".format(e))
-        return vo.ResourceSummaryVO(error="Facing internal error")
+        return vo.ResourceSummaryVO(error=utils.error_message("fetch resources by check name summary", e))

@@ -6,6 +6,7 @@ import base64
 from typing import Any
 
 from tools.workflow import blueprint_scopes
+from utils import utils
 
 DISCOVERY_TAG = "MCP"
 
@@ -90,6 +91,9 @@ def describe(name: str, tenant_items: Any, catalog_items: Any) -> dict:
         return {"success": False, "name": name, "where": "unchecked" if failed else "missing"}
 
     meta = (in_catalog or {}).get("meta") or {}
+    # Existing rule -> hyperlink picked by the rule's own `catalog` field. A rule found only in the tenant has
+    # no catalog field, so it falls back to the local catalog page (see utils.get_rule_ui_url).
+    link = utils.ui_fields(name, utils.get_rule_ui_url(name, (in_catalog or {}).get("catalog") or (in_tenant or {}).get("catalog")))
     types = blueprint_scopes.rule_app_types(in_catalog) if in_catalog else set()
     if in_tenant and not types:
         tags = in_tenant.get("tags")
@@ -99,6 +103,7 @@ def describe(name: str, tenant_items: Any, catalog_items: Any) -> dict:
         "success": True,
         "name": name,
         "where": "tenant" if in_tenant else "catalog",
+        **link,  # standard keys uiUrl / uiLink: show uiLink verbatim wherever this rule is mentioned
         "purpose": meta.get("purpose"),
         "description": meta.get("description") or (in_tenant or {}).get("description"),
         "appTypes": sorted(types),

@@ -354,7 +354,7 @@ class TheTool(unittest.TestCase):
     def test_a_refused_call_shows_what_the_platform_said_and_is_not_taken_for_an_unknown_name(self):
         refused = {"success": False, "error": {"Message": "UNAUTHORIZED", "Description": "Please check the Authorization header."}}
         result, calls = self.run_tool(lambda params: refused, name="Folder")
-        self.assertEqual(result, {"success": False, "error": refused})
+        self.assertEqual(result, {"success": False, "error": "Could not inspect workflow blueprint: Please check the Authorization header."})
         self.assertEqual(len(calls), 1)
         self.assertNotIn("available", result)
 

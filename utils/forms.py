@@ -125,13 +125,13 @@ async def fetch_form_raw(form_id: str, ctx: Context | None) -> dict | str:
         constants.URL_FORMS_FETCH, "POST", payload, ctx=ctx
     )
     if isinstance(output, str):
-        return output
+        return utils.failure_sentence(output)
     if isinstance(output, dict) and output.get("error"):
-        return output.get("error", "Facing internal error")
+        return utils.error_message("fetch the form", output)
     if isinstance(output, dict) and "Message" in output:
-        return output.get("Description") or output.get("Message", "Request failed")
+        return utils.error_message("fetch the form", output)
     if not isinstance(output, dict):
-        return "Invalid response"
+        return utils.error_message("fetch the form", None)
     return output
 
 
@@ -140,13 +140,13 @@ async def is_form_assigned(form_id: str, ctx: Context | None) -> bool | str:
     url = f"{constants.URL_CHECK_FORM_ASSIGNED}/{form_id}"
     output = await utils.make_API_call_to_CCow_and_get_response(url, "GET", ctx=ctx)
     if isinstance(output, str):
-        return output
+        return utils.failure_sentence(output)
     if isinstance(output, dict) and output.get("error"):
-        return output.get("error", "Facing internal error")
+        return utils.error_message("check whether the form is assigned", output)
     if isinstance(output, dict) and "Message" in output:
-        return output.get("Description") or output.get("Message", "Request failed")
+        return utils.error_message("check whether the form is assigned", output)
     if not isinstance(output, dict):
-        return "Invalid response"
+        return utils.error_message("check whether the form is assigned", None)
     return bool(output.get("isFormAssigned", False))
 
 
@@ -159,10 +159,10 @@ async def list_forms_impl(ctx: Context | None = None) -> vo.FormListVO:
         logger.debug("list_forms output: {}\n".format(output))
         if isinstance(output, str) or (isinstance(output, dict) and output.get("error")):
             logger.error("list_forms error: {}\n".format(output))
-            return vo.FormListVO(error="Facing internal error")
+            return vo.FormListVO(error=utils.error_message("list forms", output))
         if not isinstance(output, list):
             logger.error("list_forms error: unexpected response shape\n")
-            return vo.FormListVO(error="Facing internal error")
+            return vo.FormListVO(error=utils.error_message("list forms", None))
 
         forms: list[vo.FormVO] = []
         for item in output:
@@ -181,7 +181,7 @@ async def list_forms_impl(ctx: Context | None = None) -> vo.FormListVO:
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_forms error: {}\n".format(e))
-        return vo.FormListVO(error="Facing internal error")
+        return vo.FormListVO(error=utils.error_message("list forms", e))
 
 
 async def update_form_impl(
@@ -204,15 +204,15 @@ async def update_form_impl(
 
         if isinstance(output, str):
             logger.error("update_form error: %s", output)
-            return vo.UpdateFormResponseVO(error=output or "Facing internal error")
+            return vo.UpdateFormResponseVO(error=utils.error_message("update the form", output))
         if isinstance(output, dict) and output.get("error"):
             logger.error("update_form error: %s", output)
             return vo.UpdateFormResponseVO(
-                error=output.get("error", "Facing internal error")
+                error=utils.error_message("update the form", output)
             )
         if isinstance(output, dict) and "Message" in output:
             return vo.UpdateFormResponseVO(
-                error=output.get("Description") or output.get("Message", "Request failed")
+                error=utils.error_message("update the form", output)
             )
 
         return vo.UpdateFormResponseVO(
@@ -225,7 +225,7 @@ async def update_form_impl(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("update_form error: %s", e)
-        return vo.UpdateFormResponseVO(error="Facing internal error")
+        return vo.UpdateFormResponseVO(error=utils.error_message("update the form", e))
 
 
 def is_dynamic_option_active(status) -> bool:
@@ -266,20 +266,20 @@ async def fetch_form_elements_for_assignment(form_id: str, ctx: Context | None) 
         )
 
         if isinstance(output, str):
-            return output
+            return utils.failure_sentence(output)
         if isinstance(output, dict) and output.get("error"):
-            return output.get("error", "Facing internal error")
+            return utils.error_message("read the form elements", output)
         if isinstance(output, dict) and "Message" in output:
-            return output.get("Description") or output.get("Message", "Request failed")
+            return utils.error_message("read the form elements", output)
         if not isinstance(output, dict):
-            return "Invalid response"
+            return utils.error_message("read the form elements", None)
 
         elements_raw = output.get("elements") or []
         return elements_raw if isinstance(elements_raw, list) else []
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_form_elements_for_assignment error: %s", e)
-        return "Facing internal error"
+        return utils.error_message("read the form elements", e)
 
 
 def normalize_assign_form_inputs(
@@ -303,16 +303,16 @@ def normalize_assign_form_inputs(
 def extract_assign_form_ids_and_error(output: Any) -> tuple[list[str], str]:
     """Parse created assignment IDs from the assign-form response. Returns (ids, error_string)."""
     if isinstance(output, str):
-        return [], output or "Facing internal error"
+        return [], utils.error_message("assign the form", output)
 
     if not isinstance(output, dict):
-        return [], "Invalid response"
+        return [], utils.error_message("assign the form", None)
 
     if output.get("error"):
-        return [], output.get("error", "Facing internal error")
+        return [], utils.error_message("assign the form", output)
 
     if "Message" in output:
-        return [], output.get("Description") or output.get("Message", "Request failed")
+        return [], utils.error_message("assign the form", output)
 
     ids = output.get("ids") or output.get("IDs") or output.get("ID") or []
     if not isinstance(ids, list):

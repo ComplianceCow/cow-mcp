@@ -10,17 +10,28 @@ from tools.playbook import usecase_check as u
 YAML = """
 spec:
   name: Demo
+  intentPhrases: {inScope: [demo]}
   inputs:
     slaHours: {type: integer, default: 24}
   steps:
     - id: app
       type: create_application
+      level: L1
       name: Okta
+      description: The Okta application
+      intentPhrases: {inScope: [Okta]}
       prerequisiteSteps: []
+      refs: {}
+      config: {}
     - id: scope
       type: create_application_scope
+      level: L1
       name: Okta scope
+      description: The Okta application scope
+      intentPhrases: {inScope: [Okta scope]}
       prerequisiteSteps: [app]
+      refs: {}
+      config: {}
 """
 
 
@@ -74,7 +85,8 @@ class CheckStoresValidDesigns(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
 
     def run_check(self, text):
-        with mock.patch("tools.playbook.preflight.identity_of", return_value={"domainName": "uat"}):
+        with mock.patch("tools.playbook.preflight.identity_of", return_value={"domainName": "uat"}), \
+                mock.patch.object(u, "_backend_validation", mock.AsyncMock(return_value={"valid": True})):
             return asyncio.run(u.check_use_case_design(text))
 
     def test_a_valid_design_gets_an_id_and_can_be_read_back(self):
@@ -109,7 +121,7 @@ class PushByDesignId(unittest.TestCase):
         with mock.patch("tools.playbook.preflight.identity_of", return_value={"domainName": "uat"}):
             got = asyncio.run(t.push_use_case(design_id="nope"))
         self.assertFalse(got["pushed"])
-        self.assertIn("design_id", got["problem"])
+        self.assertIn("designId", got["problem"])
 
     def test_a_stored_design_is_pushed_from_the_store(self):
         from tools.playbook import usecase_tools as t

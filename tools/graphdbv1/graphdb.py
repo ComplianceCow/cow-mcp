@@ -33,13 +33,13 @@ async def execute_cypher_query(query: str, ctx: Context | None = None) -> Cypher
         
         if isinstance(output, str) or  "error" in output:
             logger.error("\nexecute_cypher_query error: {}\n".format(output))
-            return CypherQueryVO(error="Facing internal error")
+            return CypherQueryVO(error=utils.error_message("run the Cypher query", output))
 
         return CypherQueryVO(result=output.get('result'))
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("\nexecute_cypher_query error: {}\n".format(e))
-        return CypherQueryVO(error="Facing internal error")
+        return CypherQueryVO(error=utils.error_message("run the Cypher query", e))
     
     
 # action tools
@@ -87,7 +87,7 @@ async def fetch_available_control_actions(assessmentName: str, controlNumber: st
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_available_control_actions error: {}\n".format(output))
-            return vo.ActionsListVO(error="Facing internal error")
+            return vo.ActionsListVO(error=utils.error_message("fetch available control actions", output))
         
         actions: list[vo.ActionsVO] = []
         for item in output.get("items", []):
@@ -108,8 +108,9 @@ async def fetch_available_control_actions(assessmentName: str, controlNumber: st
         logger.debug("output: {}\n".format(vo.ActionsListVO(actions=actions).model_dump()))
         return vo.ActionsListVO(actions=actions)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_available_control_actions error: {}\n".format(e))
-        return vo.ActionsListVO(error="Facing internal error")
+        return vo.ActionsListVO(error=utils.error_message("fetch available control actions", e))
     
 @mcp.tool()
 async def fetch_assessment_available_actions(name: str = "", ctx: Context | None = None) -> vo.RecordListVO:
@@ -139,7 +140,7 @@ async def fetch_assessment_available_actions(name: str = "", ctx: Context | None
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_available_control_actions error: {}\n".format(output))
-            return vo.ActionsListVO(error="Facing internal error")
+            return vo.ActionsListVO(error=utils.error_message("fetch assessment available actions", output))
         
         actions: list[vo.ActionsVO] = []
         for item in output.get("items", []):
@@ -160,8 +161,9 @@ async def fetch_assessment_available_actions(name: str = "", ctx: Context | None
         logger.debug("output: {}\n".format(vo.ActionsListVO(actions=actions).model_dump()))
         return vo.ActionsListVO(actions=actions)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_assessment_available_actions error: {}\n".format(e))
-        return vo.ActionsListVO(error="Facing internal error")
+        return vo.ActionsListVO(error=utils.error_message("fetch assessment available actions", e))
     
 
 @mcp.tool()
@@ -199,7 +201,7 @@ async def fetch_evidence_available_actions(assessment_name: str = "", control_nu
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_evidence_available_actions error: {}\n".format(output))
-            return vo.ActionsListVO(error="Facing internal error")
+            return vo.ActionsListVO(error=utils.error_message("fetch evidence available actions", output))
                 
         actions: list[vo.ActionsVO] = []
         for item in output.get("items", []):
@@ -220,8 +222,9 @@ async def fetch_evidence_available_actions(assessment_name: str = "", control_nu
         logger.debug("output: {}\n".format(vo.ActionsListVO(actions=actions).model_dump()))
         return vo.ActionsListVO(actions=actions)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_evidence_available_actions error: {}\n".format(e))
-        return vo.ActionsListVO(error="Facing internal error")
+        return vo.ActionsListVO(error=utils.error_message("fetch evidence available actions", e))
 
 @mcp.tool()
 async def fetch_general_available_actions(type: str = "", ctx: Context | None = None) -> vo.ActionsListVO:
@@ -253,7 +256,7 @@ async def fetch_general_available_actions(type: str = "", ctx: Context | None = 
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_evidence_available_actions error: {}\n".format(output))
-            return vo.ActionsListVO(error="Facing internal error")
+            return vo.ActionsListVO(error=utils.error_message("fetch general available actions", output))
                 
         actions: list[vo.ActionsVO] = []
         for item in output.get("items", []):
@@ -274,8 +277,9 @@ async def fetch_general_available_actions(type: str = "", ctx: Context | None = 
         logger.debug("output: {}\n".format(vo.ActionsListVO(actions=actions).model_dump()))
         return vo.ActionsListVO(actions=actions)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_evidence_available_actions error: {}\n".format(e))
-        return vo.ActionsListVO(error="Facing internal error")
+        return vo.ActionsListVO(error=utils.error_message("fetch general available actions", e))
 
 @mcp.tool()
 async def execute_action(assessmentId: str, assessmentRunId: str, actionBindingId: str , assessmentRunControlId: str="", assessmentRunControlEvidenceId: str="", evidenceRecordIds: list[str]=[], inputs: dict[str, Any] = None, ctx: Context | None = None) -> vo.TriggerActionVO:
@@ -346,12 +350,13 @@ async def execute_action(assessmentId: str, assessmentRunId: str, actionBindingI
 
         if isinstance(output, str) or  "error" in output:
             logger.error("execute_action error: {}\n".format(output))
-            return vo.TriggerActionVO(error="Facing internal error")
+            return vo.TriggerActionVO(error=utils.error_message("execute action", output))
 
         return vo.TriggerActionVO(id=output['id'])
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("execute_action error: {}\n".format(e))
-        return vo.TriggerActionVO(error="Facing internal error")
+        return vo.TriggerActionVO(error=utils.error_message("execute action", e))
     
 @mcp.tool()
 async def upload_evidence(
@@ -446,5 +451,6 @@ async def upload_evidence(
         return f"Evidence '{actualFileName}' uploaded successfully, id = {output.get('id')}"
         
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("upload_evidence error: {}\n".format(e))
-        return f"Error uploading evidence: {str(e)}"
+        return utils.error_message("upload evidence", e)

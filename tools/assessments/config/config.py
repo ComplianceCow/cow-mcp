@@ -1,3 +1,4 @@
+import traceback
 from typing import List
 from typing import Tuple
 
@@ -27,7 +28,7 @@ async def list_all_assessment_categories(ctx: Context | None = None) -> vo.Categ
         
         if isinstance(output, str) or  "error" in output:
             logger.error("list_all_assessment_categories error: {}\n".format(output))
-            return vo.CategoryListVO(error="Facing internal error")
+            return vo.CategoryListVO(error=utils.error_message("list the assessment categories", output))
         
         # if isinstance(output, str):
         #     return output
@@ -40,8 +41,9 @@ async def list_all_assessment_categories(ctx: Context | None = None) -> vo.Categ
         logger.debug("categories: {}\n".format(category_list))
         return vo.CategoryListVO(categories=category_list)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("list_all_assessment_categories error: {}\n".format(e))
-        return vo.CategoryListVO(error="Facing internal error")
+        return vo.CategoryListVO(error=utils.error_message("list the assessment categories", e))
 
 @mcp.tool()
 async def list_all_assessments(categoryId: str = "", categoryName: str = "", assessmentName: str = "", ctx: Context | None = None) -> vo.AssessmentListVO:
@@ -66,7 +68,7 @@ async def list_all_assessments(categoryId: str = "", categoryName: str = "", ass
         output=await utils.make_GET_API_call_to_CCow(constants.URL_PLANS+"?fields=basic&category_id="+categoryId+"&category_name_contains="+categoryName+"&name_contains="+assessmentName, ctx)
         if isinstance(output, str) or  "error" in output:
             logger.error("list_assessments error: {}\n".format(output))
-            return vo.AssessmentListVO(error="Facing internal error")
+            return vo.AssessmentListVO(error=utils.error_message("list the assessments", output))
                     
         assessments: list[vo.AssessmentVO]=[]
         for item in output["items"]:
@@ -77,5 +79,6 @@ async def list_all_assessments(categoryId: str = "", categoryName: str = "", ass
 
         return vo.AssessmentListVO(assessments=assessments)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("list_assessments error: {}\n".format(e))
-        return vo.AssessmentListVO(error="Facing internal error")
+        return vo.AssessmentListVO(error=utils.error_message("list the assessments", e))

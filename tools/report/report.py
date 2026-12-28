@@ -115,13 +115,13 @@ async def execute_cypher_query_for_reports(query: str, ctx: Context | None = Non
         
         if isinstance(output, str) or  "error" in output:
             logger.error("\nexecute_cypher_query error: {}\n".format(output))
-            return CypherQueryVO(error="Facing internal error")
+            return CypherQueryVO(error=utils.error_message("run the Cypher query for the report", output))
 
         return CypherQueryVO(result=output.get('result'))
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("\nexecute_cypher_query error: {}\n".format(e))
-        return CypherQueryVO(error="Facing internal error")
+        return CypherQueryVO(error=utils.error_message("run the Cypher query for the report", e))
 
 
 @mcp.tool()
@@ -144,7 +144,7 @@ async def fetch_custom_report_categories(ctx: Context | None = None) -> Insights
         
         if isinstance(output, str) or  "error" in output:
             logger.error("list_all_insights_categories error: {}\n".format(output))
-            return InsightsCategoryListVO(error="Facing internal error")
+            return InsightsCategoryListVO(error=utils.error_message("fetch custom report categories", output))
 
         insights_categories: list[InsightsCategoryVO]=[]
         if not output.get("items") or len(output["items"]) == 0:
@@ -161,7 +161,7 @@ async def fetch_custom_report_categories(ctx: Context | None = None) -> Insights
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("insight categoies error: {}\n".format(e))
-        return InsightsCategoryListVO(error="Facing internal error")    
+        return InsightsCategoryListVO(error=utils.error_message("fetch custom report categories", e))    
     
     
 async def fetch_workflow_config_for_custom_report(ctx: Context | None = None) -> WorkflowConfigVO:
@@ -172,7 +172,7 @@ async def fetch_workflow_config_for_custom_report(ctx: Context | None = None) ->
         
         if isinstance(output, str) or  "error" in output:
             logger.error("workflow configuration for custom report -  error: {}\n".format(output))
-            return WorkflowConfigVO(error="Facing internal error")
+            return WorkflowConfigVO(error=utils.error_message("fetch workflow config for custom report", output))
         
         workflow_config: WorkflowConfigVO = {}
         if not output.get("items") or len(output["items"]) == 0:
@@ -187,7 +187,7 @@ async def fetch_workflow_config_for_custom_report(ctx: Context | None = None) ->
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("workflow configuration for custom report -  error: {}\n".format(e))
-        return WorkflowConfigVO(error="Facing internal error")    
+        return WorkflowConfigVO(error=utils.error_message("fetch workflow config for custom report", e))    
     
     
 # @mcp.tool()
@@ -227,17 +227,17 @@ async def upload_new_custom_report(name: str, description: str, file_bytes: str,
         
         if isinstance(output, str) or  "error" in output:
             logger.error("create new custom report -  error: {}\n".format(output))
-            return WorkflowInanceVO(error="Facing internal error")
+            return WorkflowInanceVO(error=utils.error_message("upload new custom report", output))
 
         if not output.get("id"):
             logger.warning(f"custon report upload failed.")
-            return WorkflowInanceVO(error="Facing internal error")
+            return WorkflowInanceVO(error=utils.error_message("upload new custom report", output))
         
         return WorkflowInanceVO(id=output.get("id"))
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("creating new custom report - error: {}\n".format(e))
-        return WorkflowInanceVO(error="Facing internal error")    
+        return WorkflowInanceVO(error=utils.error_message("upload new custom report", e))    
     
     
 def create_report_files(report_dir: str, files: dict[str, str]):
@@ -408,7 +408,7 @@ async def package_and_upload_custom_report(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error(f"package_and_upload_custom_report error: {e}")
-        return WorkflowInanceVO(error=f"Packaging or upload failed: {str(e)}")
+        return WorkflowInanceVO(error=utils.error_message("package and upload custom report", e))
 
 
 @mcp.tool()
@@ -430,7 +430,7 @@ async def get_user_info(ctx: Context):
 async def send_custom_report_approval_workflow_url(ctx: Context | None = None) -> str:
     """
     This tool is used to identify if the current user has an admin role or not.
-    If the user is an admin, it returns the custom report workflow approval URL.
+    If the user is an admin, it returns the custom report workflow approval URL as a ready-made markdown link (show it verbatim).
     Otherwise, it returns an empty string.
 
     Returns:
@@ -465,11 +465,15 @@ async def send_custom_report_approval_workflow_url(ctx: Context | None = None) -
             is_admin = True
 
         if is_admin:
-            base_host = constants.host.rstrip("/api") if hasattr(constants, "host") and isinstance(constants.host, str) else getattr(constants, "host", "")
-            if not base_host:
-                base_host = os.environ.get("CCOW_HOST", "").rstrip("/api")
-            ui_url = f"{base_host}"+constants.REPORT_WORKFLOW_APPROVAL_URL if base_host else constants.REPORT_WORKFLOW_APPROVAL_URL
-            return ui_url
+            # Shared helper replaces the inline `host.rstrip("/api")` (which stripped characters, not the suffix).
+            # Falls back to the CCOW_HOST env var only if the configured host is empty.
+            ui_url = utils.get_ui_url(constants.REPORT_WORKFLOW_APPROVAL_URL)
+            if not ui_url:
+                env_host = os.environ.get("CCOW_HOST", "").rstrip("/").removesuffix("/api")
+                ui_url = f"{env_host}{constants.REPORT_WORKFLOW_APPROVAL_URL}" if env_host else ""
+            # Return the ready-made markdown link (still a non-empty string for admins, "" for others),
+            # so the model does not format the link itself.
+            return utils.markdown_link("Custom report approval", ui_url)
 
         return ""
     except Exception as e:
@@ -493,7 +497,7 @@ async def fetch_existing_custom_report(ctx: Context | None = None) -> InsightDas
         
         if isinstance(output, str) or  "error" in output:
             logger.error("existing custom reports -  error: {}\n".format(output))
-            return InsightDashboardListVO(error="Facing internal error")
+            return InsightDashboardListVO(error=utils.error_message("fetch existing custom report", output))
         
         insights: list[InsightDashboardVO]=[]
         for item in output["items"]:
@@ -506,4 +510,4 @@ async def fetch_existing_custom_report(ctx: Context | None = None) -> InsightDas
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("existing custom reports -  error: {}\n".format(e))
-        return InsightDashboardListVO(error="Facing internal error")    
+        return InsightDashboardListVO(error=utils.error_message("fetch existing custom report", e))    

@@ -47,7 +47,7 @@ async def fetch_recent_assessment_runs(id: str, ctx: Context | None = None) -> v
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_recent_assessment_runs error: {}\n".format(output))
-            return vo.AssessmentRunListVO(error="Facing internal error")
+            return vo.AssessmentRunListVO(error=utils.error_message("fetch recent assessment runs", output))
         
         recentAssessmentRuns: list[vo.AssessmentRunVO]= []
 
@@ -79,8 +79,9 @@ async def fetch_recent_assessment_runs(id: str, ctx: Context | None = None) -> v
         return vo.AssessmentRunListVO(assessmentRuns=recentAssessmentRuns)
     
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_recent_assessment_runs error: {}\n".format(e))
-        return vo.AssessmentRunListVO(error="Facing internal error")
+        return vo.AssessmentRunListVO(error=utils.error_message("fetch recent assessment runs", e))
 
 @mcp.tool()
 async def fetch_assessment_runs(id: str, page: int=1, pageSize: int=0, ctx: Context | None = None) -> vo.AssessmentRunListVO:
@@ -127,7 +128,7 @@ async def fetch_assessment_runs(id: str, page: int=1, pageSize: int=0, ctx: Cont
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_assessment_runs error: {}\n".format(output))
-            return vo.AssessmentRunListVO(error="Facing internal error")
+            return vo.AssessmentRunListVO(error=utils.error_message("fetch assessment runs", output))
 
         # if isinstance(output, str):
         #     return output
@@ -162,8 +163,9 @@ async def fetch_assessment_runs(id: str, page: int=1, pageSize: int=0, ctx: Cont
         return vo.AssessmentRunListVO(assessmentRuns=assessmentRuns)
     
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_assessment_runs error: {}\n".format(e))
-        return vo.AssessmentRunListVO(error="Facing internal error")
+        return vo.AssessmentRunListVO(error=utils.error_message("fetch assessment runs", e))
 
 @mcp.tool()
 async def fetch_assessment_run_details(id: str, ctx: Context | None = None) -> vo.ControlListVO:
@@ -204,7 +206,7 @@ async def fetch_assessment_run_details(id: str, ctx: Context | None = None) -> v
         
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_assessment_run_details error: {}\n".format(output))
-            return vo.ControlListVO(error="Facing internal error")
+            return vo.ControlListVO(error=utils.error_message("fetch assessment run details", output))
 
         controls: list[vo.ControlVO] = []        
         for control in output["items"]:
@@ -213,8 +215,9 @@ async def fetch_assessment_run_details(id: str, ctx: Context | None = None) -> v
                 
         return vo.ControlListVO(controls=controls).model_dump()
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_assessment_run_details error: {}\n".format(e))
-        return vo.ControlVO(error="Facing internal error")
+        return vo.ControlVO(error=utils.error_message("fetch assessment run details", e))
 
 @mcp.tool()
 async def fetch_assessment_run_leaf_controls(id: str, ctx: Context | None = None) ->  vo.ControlListVO:
@@ -254,7 +257,7 @@ async def fetch_assessment_run_leaf_controls(id: str, ctx: Context | None = None
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_assessment_run_details error: {}\n".format(output))
-            return vo.ControlListVO(error="Facing internal error")
+            return vo.ControlListVO(error=utils.error_message("fetch assessment run leaf controls", output))
         
         leaf_controls: list[vo.ControlVO] = []        
         for control in output["items"]:
@@ -265,8 +268,9 @@ async def fetch_assessment_run_leaf_controls(id: str, ctx: Context | None = None
         logger.debug("Modified output: {}\n".format(ControlListVO.model_dump()))
         return ControlListVO.model_dump()
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_assessment_run_leaf_controls error: {}\n".format(e))
-        return vo.ControlListVO(error="Facing internal error")
+        return vo.ControlListVO(error=utils.error_message("fetch assessment run leaf controls", e))
 
 @mcp.tool()
 async def fetch_run_controls(name: str, ctx: Context | None = None) -> vo.ControlListVO:
@@ -307,7 +311,7 @@ async def fetch_run_controls(name: str, ctx: Context | None = None) -> vo.Contro
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_run_controls error: {}\n".format(output))
-            return vo.ControlListVO(error="Facing internal error")
+            return vo.ControlListVO(error=utils.error_message("fetch run controls", output))
         
         controls: list[vo.ControlVO] = []        
         for control in output["items"]:
@@ -317,8 +321,9 @@ async def fetch_run_controls(name: str, ctx: Context | None = None) -> vo.Contro
         logger.debug("Modified output: {}\n".format(ControlListVO.model_dump()))
         return ControlListVO.model_dump()
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_run_controls error: {}\n".format(e))
-        return vo.ControlListVO(error="Facing internal error")
+        return vo.ControlListVO(error=utils.error_message("fetch run controls", e))
 
 @mcp.tool()
 async def fetch_run_control_meta_data(id: str, ctx: Context | None = None) -> vo.ControlMetadataVO:
@@ -348,13 +353,14 @@ async def fetch_run_control_meta_data(id: str, ctx: Context | None = None) -> vo
         
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_run_control_meta_data error: {}\n".format(output))
-            return vo.ControlMetadataVO(error="Facing internal error")
+            return vo.ControlMetadataVO(error=utils.error_message("fetch the run control metadata", output))
 
         controlMetaData = vo.ControlMetadataVO.model_validate(output)
         return controlMetaData.model_dump()
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_control_meta_data error: {}\n".format(e))
-        return vo.ControlMetadataVO(error="Facing internal error")
+        return vo.ControlMetadataVO(error=utils.error_message("fetch the run control metadata", e))
 
 
 
@@ -381,7 +387,7 @@ async def fetch_assessment_run_leaf_control_evidence(id: str, ctx: Context | Non
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_run_control_meta_data error: {}\n".format(output))
-            return vo.ControlEvidenceListVO(error="Facing internal error")
+            return vo.ControlEvidenceListVO(error=utils.error_message("fetch assessment run leaf control evidence", output))
         
         controlEvidences: list[vo.ControlEvidenceVO] = []
         for item in output["items"]:
@@ -390,8 +396,9 @@ async def fetch_assessment_run_leaf_control_evidence(id: str, ctx: Context | Non
                 
         return vo.ControlEvidenceListVO(evidences=controlEvidences)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_assessment_run_leaf_control_evidence error: {}\n".format(e))
-        return vo.ControlEvidenceListVO(error="Facing internal error")
+        return vo.ControlEvidenceListVO(error=utils.error_message("fetch assessment run leaf control evidence", e))
 
 
 @mcp.tool()
@@ -409,8 +416,9 @@ async def fetch_controls(control_name:str = "", ctx: Context | None = None) -> v
         uniqueNodeSchemaVO = await graphdb.fetch_unique_node_data_and_schema(control_name)
         return generate_cypher_query_for_control(control_name,uniqueNodeSchemaVO.unique_property_values, uniqueNodeSchemaVO.neo4j_schema)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_controls error: {}\n".format(e))
-        return vo.ControlPromptVO(error="Facing internal error")
+        return vo.ControlPromptVO(error=utils.error_message("fetch controls", e))
 
 # @mcp.prompt()
 def generate_cypher_query_for_control(control_name: str =  "", unique_nodes: str = "", schema = "") -> vo.ControlPromptVO:
@@ -475,7 +483,7 @@ async def fetch_evidence_records(id: str, compliantStatus: str = "", ctx: Contex
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_evidence_records error: {}\n".format(output))
-            return vo.RecordListVO(error="Facing internal error")
+            return vo.RecordListVO(error=utils.error_message("fetch evidence records", output))
         
         if(output.get("Message") == "CANNOT_FIND_THE_FILE"):
             return vo.RecordListVO(error="No data available to display")
@@ -539,8 +547,9 @@ async def fetch_evidence_records(id: str, compliantStatus: str = "", ctx: Contex
         logger.debug("Modified output: {}\n".format(result.model_dump()))
         return result.model_dump()
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_evidence_records error: {}\n".format(e))
-        return vo.RecordListVO(error="Facing internal error")
+        return vo.RecordListVO(error=utils.error_message("fetch evidence records", e))
     
 @mcp.tool()
 async def fetch_evidence_record_schema(id: str, ctx: Context | None = None) -> vo.RecordSchemaListVO:
@@ -570,7 +579,7 @@ async def fetch_evidence_record_schema(id: str, ctx: Context | None = None) -> v
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_evidence_record_schema error: {}\n".format(output))
-            return vo.RecordSchemaListVO(error="Facing internal error")
+            return vo.RecordSchemaListVO(error=utils.error_message("fetch evidence record schema", output))
         
         if(output.get("Message") == "CANNOT_FIND_THE_FILE"):
             return vo.RecordSchemaListVO(error="No data available to display")
@@ -586,8 +595,9 @@ async def fetch_evidence_record_schema(id: str, ctx: Context | None = None) -> v
         return RecordSchemaListVO.model_dump()
     
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_evidence_record_schema error: {}\n".format(e))
-        return vo.RecordSchemaListVO(error="Facing internal error")       
+        return vo.RecordSchemaListVO(error=utils.error_message("fetch evidence record schema", e))       
 
 @mcp.tool()
 async def fetch_available_control_actions(assessmentName: str, controlNumber: str = "", controlAlias: str = "", evidenceName: str = "", ctx: Context | None = None) -> vo.RecordListVO:
@@ -633,7 +643,7 @@ async def fetch_available_control_actions(assessmentName: str, controlNumber: st
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_available_control_actions error: {}\n".format(output))
-            return vo.ActionsListVO(error="Facing internal error")
+            return vo.ActionsListVO(error=utils.error_message("fetch available control actions", output))
         
         actions: list[vo.ActionsVO] = []
         for item in output.get("items", []):
@@ -654,8 +664,9 @@ async def fetch_available_control_actions(assessmentName: str, controlNumber: st
         logger.debug("output: {}\n".format(vo.ActionsListVO(actions=actions).model_dump()))
         return vo.ActionsListVO(actions=actions)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_available_control_actions error: {}\n".format(e))
-        return vo.ActionsListVO(error="Facing internal error")
+        return vo.ActionsListVO(error=utils.error_message("fetch available control actions", e))
     
 @mcp.tool()
 async def fetch_assessment_available_actions(name: str = "", ctx: Context | None = None) -> vo.RecordListVO:
@@ -685,7 +696,7 @@ async def fetch_assessment_available_actions(name: str = "", ctx: Context | None
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_available_control_actions error: {}\n".format(output))
-            return vo.ActionsListVO(error="Facing internal error")
+            return vo.ActionsListVO(error=utils.error_message("fetch assessment available actions", output))
         
         actions: list[vo.ActionsVO] = []
         for item in output.get("items", []):
@@ -706,8 +717,9 @@ async def fetch_assessment_available_actions(name: str = "", ctx: Context | None
         logger.debug("output: {}\n".format(vo.ActionsListVO(actions=actions).model_dump()))
         return vo.ActionsListVO(actions=actions)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_assessment_available_actions error: {}\n".format(e))
-        return vo.ActionsListVO(error="Facing internal error")
+        return vo.ActionsListVO(error=utils.error_message("fetch assessment available actions", e))
     
 
 @mcp.tool()
@@ -745,7 +757,7 @@ async def fetch_evidence_available_actions(assessment_name: str = "", control_nu
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_evidence_available_actions error: {}\n".format(output))
-            return vo.ActionsListVO(error="Facing internal error")
+            return vo.ActionsListVO(error=utils.error_message("fetch evidence available actions", output))
                 
         actions: list[vo.ActionsVO] = []
         for item in output.get("items", []):
@@ -766,8 +778,9 @@ async def fetch_evidence_available_actions(assessment_name: str = "", control_nu
         logger.debug("output: {}\n".format(vo.ActionsListVO(actions=actions).model_dump()))
         return vo.ActionsListVO(actions=actions)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_evidence_available_actions error: {}\n".format(e))
-        return vo.ActionsListVO(error="Facing internal error")
+        return vo.ActionsListVO(error=utils.error_message("fetch evidence available actions", e))
 
 @mcp.tool()
 async def fetch_general_available_actions(type: str = "", ctx: Context | None = None) -> vo.ActionsListVO:
@@ -799,7 +812,7 @@ async def fetch_general_available_actions(type: str = "", ctx: Context | None = 
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_evidence_available_actions error: {}\n".format(output))
-            return vo.ActionsListVO(error="Facing internal error")
+            return vo.ActionsListVO(error=utils.error_message("fetch general available actions", output))
                 
         actions: list[vo.ActionsVO] = []
         for item in output.get("items", []):
@@ -820,8 +833,9 @@ async def fetch_general_available_actions(type: str = "", ctx: Context | None = 
         logger.debug("output: {}\n".format(vo.ActionsListVO(actions=actions).model_dump()))
         return vo.ActionsListVO(actions=actions)
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("fetch_evidence_available_actions error: {}\n".format(e))
-        return vo.ActionsListVO(error="Facing internal error")
+        return vo.ActionsListVO(error=utils.error_message("fetch general available actions", e))
      
 @mcp.tool()
 async def fetch_automated_controls_of_an_assessment(assessment_id: str = "", ctx: Context | None = None) -> vo.AutomatedControlListVO:
@@ -853,7 +867,7 @@ async def fetch_automated_controls_of_an_assessment(assessment_id: str = "", ctx
 
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_automated_controls_of_an_assessment error: {}\n".format(output))
-            return vo.AutomatedControlListVO(error="Facing internal error")
+            return vo.AutomatedControlListVO(error=utils.error_message("fetch the automated controls of the assessment", output))
         
         automated_controls: list[vo.AutomatedControlVO] = []
         for item in output["items"]:
@@ -875,7 +889,7 @@ async def fetch_automated_controls_of_an_assessment(assessment_id: str = "", ctx
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_automated_controls error: {}\n".format(e))
-        return vo.AutomatedControlListVO(error="Facing internal error")
+        return vo.AutomatedControlListVO(error=utils.error_message("fetch the automated controls of the assessment", e))
 
 
 @mcp.tool()
@@ -947,12 +961,13 @@ async def execute_action(assessmentId: str, assessmentRunId: str, actionBindingI
 
         if isinstance(output, str) or  "error" in output:
             logger.error("execute_action error: {}\n".format(output))
-            return vo.TriggerActionVO(error="Facing internal error")
+            return vo.TriggerActionVO(error=utils.error_message("execute action", output))
 
         return vo.TriggerActionVO(id=output['id'])
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("execute_action error: {}\n".format(e))
-        return vo.TriggerActionVO(error="Facing internal error")
+        return vo.TriggerActionVO(error=utils.error_message("execute action", e))
 
 
 @mcp.tool()
@@ -1048,5 +1063,6 @@ async def upload_evidence(
         return f"Evidence '{actualFileName}' uploaded successfully, id = {output.get('id')}"
         
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("upload_evidence error: {}\n".format(e))
-        return f"Error uploading evidence: {str(e)}"
+        return utils.error_message("upload evidence", e)

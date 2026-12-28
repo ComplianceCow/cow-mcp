@@ -7,7 +7,8 @@ from fastmcp import Context
 
 from mcpconfig.config import mcp
 from tools.workflow import rule_lookup
-from utils import rule
+from utils import rule, utils
+from utils.debug import logger
 
 PURPOSE_LIMIT = 160
 LOCAL_MARK = "[local rule, not from the platform: find_rule_by_name says if it is unvetted]"
@@ -53,8 +54,9 @@ def list_rules_compact(ctx: Context | None = None) -> dict:
     try:
         rules = rule.fetch_rules_api(ctx=ctx)
     except Exception as e:
-        return {"error": f"Could not read the rule catalog: {e}"}
+        logger.exception("list_rules_compact failed")
+        return {"error": utils.error_message("read the rule catalog", e)}
     if not isinstance(rules, list):
-        return {"error": f"Could not read the rule catalog: {rules}"}
+        return {"error": utils.error_message("read the rule catalog", rules)}
     lines = index_lines(rules)
     return {"count": len(lines), "rules": "\n".join(lines)}

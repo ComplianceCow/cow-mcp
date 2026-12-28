@@ -129,7 +129,7 @@ async def get_metrics_assessment(ctx: Context | None = None) -> dict:
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_metrics_assessment error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("get metrics assessment", e)}
 
 @mcp.tool()
 async def list_assets(ctx: Context | None = None) -> dict:
@@ -150,7 +150,7 @@ async def list_assets(ctx: Context | None = None) -> dict:
         
         if isinstance(output, str) or  "error" in output:
             logger.error("list_assets error: {}\n".format(output))
-            return assets_vo.AssetListVO(error="Facing internal error")
+            return assets_vo.AssetListVO(error=utils.error_message("list assets", output))
         
         error = utils.handle_error_response(output,"list_assets")
         if error:
@@ -167,7 +167,7 @@ async def list_assets(ctx: Context | None = None) -> dict:
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_assets error: {}\n".format(e))
-        return assets_vo.AssetListVO(error="Facing internal error")
+        return assets_vo.AssetListVO(error=utils.error_message("list assets", e))
 
 @mcp.tool()
 async def get_assets_data(assetId: str , ctx: Context | None = None) -> dict:
@@ -339,7 +339,7 @@ async def get_assets_data(assetId: str , ctx: Context | None = None) -> dict:
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_assets_data error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("get assets data", e)}
 
 @mcp.tool()
 async def get_asset_metrics_evidence_sample_data(
@@ -477,12 +477,13 @@ async def get_asset_metrics_evidence_sample_data(
                     )
                     return metric_id, evidence_obj
                 except Exception as evidence_error:
+                    logger.error(traceback.format_exc())
                     return metric_id, {
                         "evidenceRunId": evidence.get("id"),
                         "evidenceName": evidence.get("name", ""),
                         "evidenceDescription": evidence.get("description", ""),
                         "sampleRecords": [],
-                        "error": f"Failed to fetch sample data: {evidence_error}",
+                        "error": utils.error_message("get asset metrics evidence sample data", evidence_error),
                     }
 
         evidence_coroutines = []
@@ -511,7 +512,7 @@ async def get_asset_metrics_evidence_sample_data(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_asset_metrics_evidence_sample_data error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("get asset metrics evidence sample data", e)}
 
 @mcp.tool()
 async def run_metrics_assessment(
@@ -579,7 +580,7 @@ async def run_metrics_assessment(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("run_metrics_assessment error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("run metrics assessment", e)}
 
 @mcp.tool()
 async def get_all_recent_assessment_run_details(
@@ -643,7 +644,7 @@ async def get_all_recent_assessment_run_details(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_all_recent_run_details error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("get the recent assessment runs", e)}
 
 @mcp.tool()
 async def get_all_metrics_of_run(
@@ -753,7 +754,7 @@ async def get_all_metrics_of_run(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_all_metrics_of_run error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("get the metrics of the run", e)}
 
 @mcp.tool()
 async def add_metric(assessmentMetricsId: str,categoryName: str, descrition: str, ctx: Context | None = None) -> dict:
@@ -814,7 +815,7 @@ async def add_metric(assessmentMetricsId: str,categoryName: str, descrition: str
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("add_metric error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("add metric", e)}
 
 
 @mcp.tool()
@@ -875,7 +876,7 @@ async def update_metric(assessmentMetricsId: str,metricsId: str, descrition: str
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("update_metric error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("update metric", e)}
 
 @mcp.tool()
 async def get_all_metrics_categories(
@@ -913,7 +914,7 @@ async def get_all_metrics_categories(
             if isinstance(output, str) or (isinstance(output, dict) and "error" in output):
                 if cur_page == 1:
                     logger.error("get_all_metrics_category error: {}\n".format(output))
-                    return {"success": False, "error": "Failed to fetch metrics categories"}
+                    return {"success": False, "error": utils.error_message("get all metrics categories", None)}
                 has_next = False
                 break
 
@@ -921,7 +922,7 @@ async def get_all_metrics_categories(
                 if "Message" in output:
                     if cur_page == 1:
                         logger.error("get_all_metrics_category error: {}\n".format(output))
-                        return {"success": False, "error": output}
+                        return {"success": False, "error": utils.error_message("get the metrics categories", output)}
                     has_next = False
                     break
 
@@ -953,7 +954,7 @@ async def get_all_metrics_categories(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_all_metrics_category error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("get the metrics categories", e)}
 
 
 @mcp.tool()
@@ -993,7 +994,7 @@ async def get_all_assessment_metrics(
             if isinstance(output, str) or (isinstance(output, dict) and "error" in output):
                 if cur_page == 1:
                     logger.error("get_all_assessment_metrics error: {}\n".format(output))
-                    return {"success": False, "error": "Failed to fetch assessment metrics"}
+                    return {"success": False, "error": utils.error_message("get all assessment metrics", None)}
                 has_next = False
                 break
 
@@ -1001,7 +1002,7 @@ async def get_all_assessment_metrics(
                 if "Message" in output:
                     if cur_page == 1:
                         logger.error("get_all_assessment_metrics error: {}\n".format(output))
-                        return {"success": False, "error": output}
+                        return {"success": False, "error": utils.error_message("get the assessment metrics", output)}
                     has_next = False
                     break
 
@@ -1033,7 +1034,7 @@ async def get_all_assessment_metrics(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_all_assessment_metrics error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("get the assessment metrics", e)}
 
 
 @mcp.tool()
@@ -1105,15 +1106,15 @@ async def suggest_metrics_citations(
 
         if isinstance(output, str):
             logger.error("suggest_metrics_citations error: {}\n".format(output))
-            return {"success": False, "error": output}
+            return {"success": False, "error": utils.error_message("suggest metrics citations", output)}
 
         if isinstance(output, dict):
             if "error" in output:
                 logger.error("suggest_metrics_citations error: {}\n".format(output))
-                return {"success": False, "error": output.get("error")}
+                return {"success": False, "error": utils.error_message("suggest metrics citations", output)}
             if "Message" in output:
                 logger.error("suggest_metrics_citations error: {}\n".format(output))
-                return {"success": False, "error": output}
+                return {"success": False, "error": utils.error_message("suggest metrics citations", output)}
 
             items = output.get("items", [])
             authority_document = output.get("authorityDocument", "")
@@ -1156,7 +1157,7 @@ async def suggest_metrics_citations(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("suggest_metrics_citations error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("suggest metrics citations", e)}
 
 
 @mcp.tool()
@@ -1245,15 +1246,15 @@ async def attach_citation_to_metrics(
 
         if isinstance(output, str):
             logger.error("attach_citation_to_metrics error: {}\n".format(output))
-            return {"success": False, "error": output}
+            return {"success": False, "error": utils.error_message("attach the citation to the metric", output)}
         
         if isinstance(output, dict):
             if "error" in output:
                 logger.error("attach_citation_to_metrics error: {}\n".format(output))
-                return {"success": False, "error": output.get("error")}
+                return {"success": False, "error": utils.error_message("attach the citation to the metric", output)}
             if "Message" in output:
                 logger.error("attach_citation_to_metrics error: {}\n".format(output))
-                return {"success": False, "error": output}
+                return {"success": False, "error": utils.error_message("attach the citation to the metric", output)}
             
             items = output.get("items", [])
             abstracted_citations = []
@@ -1309,7 +1310,7 @@ async def attach_citation_to_metrics(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("attach_citation_to_metrics error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("attach the citation to the metric", e)}
 
 
 @mcp.tool()
@@ -1363,14 +1364,14 @@ async def fetch_metrics_source_summary(
 
         if isinstance(output, str):
             logger.error("fetch_metrics_source_summary error: {}\n".format(output))
-            return MetricsSourceSummaryResponseVO(success=False, error=output).model_dump()
+            return MetricsSourceSummaryResponseVO(success=False, error=utils.error_message("fetch metrics source summary", output)).model_dump()
         if isinstance(output, dict):
             if "error" in output:
                 logger.error("fetch_metrics_source_summary error: {}\n".format(output))
-                return MetricsSourceSummaryResponseVO(success=False, error=output.get("error")).model_dump()
+                return MetricsSourceSummaryResponseVO(success=False, error=utils.error_message("fetch metrics source summary", output)).model_dump()
             if "Message" in output:
                 logger.error("fetch_metrics_source_summary error: {}\n".format(output))
-                return MetricsSourceSummaryResponseVO(success=False, error=output).model_dump()
+                return MetricsSourceSummaryResponseVO(success=False, error=utils.error_message("fetch metrics source summary", output)).model_dump()
 
             try:
                 summary_data = MetricsSourceSummaryVO(**output)
@@ -1393,7 +1394,7 @@ async def fetch_metrics_source_summary(
                 logger.debug(traceback.format_exc())
                 return MetricsSourceSummaryResponseVO(
                     success=False, 
-                    error=f"Failed to parse response: {parse_error}"
+                    error=utils.error_message("fetch metrics source summary", None)
                 ).model_dump()
         
         logger.error("fetch_metrics_source_summary error: Unexpected response type {}\n".format(type(output)))
@@ -1401,7 +1402,7 @@ async def fetch_metrics_source_summary(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("fetch_metrics_source_summary error: {}\n".format(e))
-        return MetricsSourceSummaryResponseVO(success=False, error=f"Unexpected error: {e}").model_dump()
+        return MetricsSourceSummaryResponseVO(success=False, error=utils.error_message("fetch metrics source summary", e)).model_dump()
 
 
 @mcp.tool()
@@ -1482,7 +1483,7 @@ async def get_metrics_evidence_sample_data(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_metrics_evidence_sample_data error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("get metrics evidence sample data", e)}
 
 
 @mcp.tool()
@@ -1618,14 +1619,14 @@ async def validate_sql_query_and_cel(
 
         if isinstance(output, str):
             logger.error("validate_metrics_sql_query error: {}\n".format(output))
-            return {"success": False, "error": output}
+            return {"success": False, "error": utils.error_message("validate the SQL query and CEL expression", output)}
         if isinstance(output, dict):
             if "error" in output:
                 logger.error("validate_metrics_sql_query error: {}\n".format(output))
-                return {"success": False, "error": output.get("error")}
+                return {"success": False, "error": utils.error_message("validate the SQL query and CEL expression", output)}
             if "Message" in output:
                 logger.error("validate_metrics_sql_query error: {}\n".format(output))
-                return {"success": False, "error": output}
+                return {"success": False, "error": utils.error_message("validate the SQL query and CEL expression", output)}
             
             data_block = output.get("data")
             columns = data_block.get("columns") if isinstance(data_block, dict) else None
@@ -1648,7 +1649,7 @@ async def validate_sql_query_and_cel(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("validate_metrics_sql_query error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("validate the SQL query and CEL expression", e)}
 
 @mcp.tool()
 async def create_metric_sql_query_evidence(
@@ -1767,17 +1768,17 @@ async def create_metric_sql_query_evidence(
         # Handle error response
         if isinstance(resp, str):
             logger.error("create_sql_query_evidence error: {}\n".format(resp))
-            return {"success": False, "error": resp}
+            return {"success": False, "error": utils.error_message("create metric SQL query evidence", resp)}
         
         if isinstance(resp, dict):
             # Check for error fields
             if "Message" in resp:
                 logger.error("create_sql_query_evidence error: {}\n".format(resp))
-                return {"success": False, "error": resp}
+                return {"success": False, "error": utils.error_message("create metric SQL query evidence", resp)}
             
             if "error" in resp:
                 logger.error("create_sql_query_evidence error: {}\n".format(resp.get("error")))
-                return {"success": False, "error": resp.get("error")}
+                return {"success": False, "error": utils.error_message("create metric SQL query evidence", resp)}
 
             rule_id = resp.get("ruleId")
             evidence_id = resp.get("evidenceId")
@@ -1793,12 +1794,12 @@ async def create_metric_sql_query_evidence(
         
         # Fallback: wrap unexpected response type
         logger.error("create_sql_query_evidence error: Unexpected response type: {}\n".format(type(resp)))
-        return {"success": False, "error": f"Unexpected response type: {resp}"}
+        return {"success": False, "error": utils.error_message("create metric SQL query evidence", resp)}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("create_sql_query_evidence error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error creating SQL query: {e}"}
+        return {"success": False, "error": utils.error_message("create metric SQL query evidence", e)}
 
 @mcp.tool()
 async def list_metric_sql_query_evidence(
@@ -1842,12 +1843,12 @@ async def list_metric_sql_query_evidence(
         
         if isinstance(output, str) or (isinstance(output, dict) and "error" in output):
             logger.error("list_sql_query_evidence error: {}\n".format(output))
-            return {"success": False, "error": "Failed to fetch SQL query evidences"}
+            return {"success": False, "error": utils.error_message("list metric SQL query evidence", output)}
         
         if isinstance(output, dict):
             if "Message" in output:
                 logger.error("list_sql_query_evidence error: {}\n".format(output))
-                return {"success": False, "error": output}
+                return {"success": False, "error": utils.error_message("list metric SQL query evidence", output)}
             
             items = output.get("items", [])
             if not isinstance(items, list):
@@ -1857,12 +1858,12 @@ async def list_metric_sql_query_evidence(
             return {"success": True, "evidences": items, "totalCount": len(items)}
 
         logger.error("list_sql_query_evidence error: Unexpected response type: {}\n".format(type(output)))
-        return {"success": False, "error": f"Unexpected response type: {output}"}
+        return {"success": False, "error": utils.error_message("list metric SQL query evidence", output)}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_sql_query_evidence error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error listing SQL query evidences: {e}"}
+        return {"success": False, "error": utils.error_message("list metric SQL query evidence", e)}
 
 @mcp.tool()
 async def update_metric_sql_query_evidence(
@@ -1967,17 +1968,17 @@ async def update_metric_sql_query_evidence(
         # Handle error response
         if isinstance(resp, str):
             logger.error("update_sql_query_evidence error: {}\n".format(resp))
-            return {"success": False, "error": resp}
+            return {"success": False, "error": utils.error_message("update metric SQL query evidence", resp)}
         
         if isinstance(resp, dict):
             # Check for error fields
             if "Message" in resp:
                 logger.error("update_sql_query_evidence error: {}\n".format(resp))
-                return {"success": False, "error": resp}
+                return {"success": False, "error": utils.error_message("update metric SQL query evidence", resp)}
             
             if "error" in resp:
                 logger.error("update_sql_query_evidence error: {}\n".format(resp.get("error")))
-                return {"success": False, "error": resp.get("error")}
+                return {"success": False, "error": utils.error_message("update metric SQL query evidence", resp)}
 
             updated_evidence_id = resp.get("evidenceId") or str(evidenceId).strip()
 
@@ -1989,12 +1990,12 @@ async def update_metric_sql_query_evidence(
             }
         
         logger.error("update_sql_query_evidence error: Unexpected response type: {}\n".format(type(resp)))
-        return {"success": False, "error": f"Unexpected response type: {resp}"}
+        return {"success": False, "error": utils.error_message("update metric SQL query evidence", resp)}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("update_sql_query_evidence error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error updating SQL query evidence: {e}"}
+        return {"success": False, "error": utils.error_message("update metric SQL query evidence", e)}
 
 
 
@@ -2045,8 +2046,8 @@ async def add_cel_expression_to_metrics(
             f"{constants.URL_PLAN_CONTROLS}/{metrics_id}/evidences/{metricsEvidenceId}", "PATCH", payload,return_raw=True, ctx=ctx
         )
 
-        if resp_raw.status_code == 502:
-            return {"success": False, "error": error_constants.ERROR_BAD_GATEWAY}
+        if isinstance(resp_raw, str):
+            return {"success": False, "error": utils.error_message("add the CEL expression to the metric", resp_raw)}
         
         
         if resp_raw.status_code == 204:
@@ -2066,16 +2067,16 @@ async def add_cel_expression_to_metrics(
             # Check for error fields in response
             if isinstance(error_resp, dict):
                 if "Message" in error_resp:
-                    return {"success": False, "error": error_resp}
+                    return {"success": False, "error": utils.error_message("add cel expression to metrics", error_resp)}
                 if "error" in error_resp:
-                    return {"success": False, "error": error_resp.get("error")}
+                    return {"success": False, "error": utils.error_message("add cel expression to metrics", error_resp)}
 
-            return {"success": False, "error": f"Failed to add CEL expressions: HTTP {resp_raw.status_code}"}
+            return {"success": False, "error": utils.error_message("save the CEL expressions", {"statusCode": resp_raw.status_code})}
      
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("add_metrics_cel_expression error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("add the CEL expression to the metric", e)}
 
 
 @mcp.tool()
@@ -2124,8 +2125,8 @@ async def update_cel_expression_to_metrics(
             f"{constants.URL_PLAN_CONTROLS}/{metrics_id}/evidences/{metricsEvidenceId}", "PATCH", payload,return_raw=True, ctx=ctx
         )
 
-        if resp_raw.status_code == 502:
-            return {"success": False, "error": error_constants.ERROR_BAD_GATEWAY}
+        if isinstance(resp_raw, str):
+            return {"success": False, "error": utils.error_message("update the CEL expression of the metric", resp_raw)}
         
         
         if resp_raw.status_code == 204:
@@ -2145,16 +2146,16 @@ async def update_cel_expression_to_metrics(
             # Check for error fields in response
             if isinstance(error_resp, dict):
                 if "Message" in error_resp:
-                    return {"success": False, "error": error_resp}
+                    return {"success": False, "error": utils.error_message("update cel expression to metrics", error_resp)}
                 if "error" in error_resp:
-                    return {"success": False, "error": error_resp.get("error")}
+                    return {"success": False, "error": utils.error_message("update cel expression to metrics", error_resp)}
 
-            return {"success": False, "error": f"Failed to add CEL expressions: HTTP {resp_raw.status_code}"}
+            return {"success": False, "error": utils.error_message("save the CEL expressions", {"statusCode": resp_raw.status_code})}
      
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("update_cel_expression_to_metrics error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("update the CEL expression of the metric", e)}
 
 
 
@@ -2208,7 +2209,7 @@ async def get_cel_expression_for_metrics(metricsId: str,evidenceId:str, ctx: Con
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("get_cel_expression_for_metrics error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error: {e}"}
+        return {"success": False, "error": utils.error_message("get the CEL expression of the metric", e)}
 
 @mcp.tool()
 async def create_metrics_note(
@@ -2296,8 +2297,8 @@ async def create_metrics_note(
             ctx=ctx
         )
 
-        if resp_raw.status_code == 502:
-            return {"success": False, "error": error_constants.ERROR_BAD_GATEWAY}
+        if isinstance(resp_raw, str):
+            return {"success": False, "error": utils.error_message("create metrics note", resp_raw)}
         
         
         if resp_raw.status_code == 201:
@@ -2333,16 +2334,16 @@ async def create_metrics_note(
             # Check for error fields in response
             if isinstance(error_resp, dict):
                 if "Message" in error_resp:
-                    return {"success": False, "error": error_resp}
+                    return {"success": False, "error": utils.error_message("create metrics note", error_resp)}
                 if "error" in error_resp:
-                    return {"success": False, "error": error_resp.get("error")}
+                    return {"success": False, "error": utils.error_message("create metrics note", error_resp)}
 
-            return {"success": False, "error": f"Failed to create note: HTTP {resp_raw.status_code}"}
+            return {"success": False, "error": utils.error_message("create the note", {"statusCode": resp_raw.status_code})}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("create_metrics_note error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error creating metrics note: {e}"}
+        return {"success": False, "error": utils.error_message("create metrics note", e)}
 
 
 @mcp.tool()
@@ -2405,7 +2406,7 @@ async def list_metrics_notes(
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("list_metrics_notes error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error listing metrics notes: {e}"}
+        return {"success": False, "error": utils.error_message("list metrics notes", e)}
 
 @mcp.tool()
 async def update_metrics_note(
@@ -2502,8 +2503,8 @@ async def update_metrics_note(
             ctx=ctx
         )
 
-        if resp_raw.status_code == 502:
-            return {"success": False, "error": error_constants.ERROR_BAD_GATEWAY}
+        if isinstance(resp_raw, str):
+            return {"success": False, "error": utils.error_message("update metrics note", resp_raw)}
         
         if resp_raw.status_code == 204:
             logger.info(f"update_metrics_note: Successfully updated note with status 204\n")
@@ -2526,16 +2527,16 @@ async def update_metrics_note(
             # Check for error fields in response
             if isinstance(error_resp, dict):
                 if "Message" in error_resp:
-                    return {"success": False, "error": error_resp}
+                    return {"success": False, "error": utils.error_message("update metrics note", error_resp)}
                 if "error" in error_resp:
-                    return {"success": False, "error": error_resp.get("error")}
+                    return {"success": False, "error": utils.error_message("update metrics note", error_resp)}
 
-            return {"success": False, "error": f"Failed to update note: HTTP {resp_raw.status_code}"}
+            return {"success": False, "error": utils.error_message("update the note", {"statusCode": resp_raw.status_code})}
         
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("update_metrics_note error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error updating metrics note: {e}"}
+        return {"success": False, "error": utils.error_message("update metrics note", e)}
  
 
 @mcp.tool() 
@@ -2596,7 +2597,7 @@ async def link_source_metrics_to_target_metric(sourceMetricsIds: list[str], targ
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("link_source_metrics_to_metric error: {}\n".format(e))
-        return {"success": False, "error": f"Unexpected error linking source metrics to target metric notes: {e}"}
+        return {"success": False, "error": utils.error_message("link the source metrics to the target metric", e)}
 
 
 # @mcp.tool()
@@ -2672,8 +2673,9 @@ async def get_graph_schema_relationship() -> dict | str:
          "guidance": enhanced_guidance
          }
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("get_schema_form_control error: {}\n".format(e))
-        return "Facing internal error"        
+        return utils.error_message("get graph schema relationship", e)        
 
 
 # @mcp.tool() 
@@ -2697,13 +2699,13 @@ async def execute_cypher_query(query: str, ctx: Context | None = None) -> Cypher
         
         if isinstance(output, str) or  "error" in output:
             logger.error("\nexecute_cypher_query error: {}\n".format(output))
-            return CypherQueryVO(error="Facing internal error")
+            return CypherQueryVO(error=utils.error_message("run the Cypher query", output))
 
         return CypherQueryVO(result=output.get('result'))
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("\nexecute_cypher_query error: {}\n".format(e))
-        return CypherQueryVO(error="Facing internal error")
+        return CypherQueryVO(error=utils.error_message("run the Cypher query", e))
 
 
 async def get_assessment(id: str, ctx: Context) -> tuple[dict | None, dict | None]:
@@ -2874,6 +2876,7 @@ async def fetch_evidence_sample(
             evidence_obj["error"] = "Decoded evidence data is not JSON object/list"
 
     except Exception as decode_error:
-        evidence_obj["error"] = f"Failed to decode sample evidence data: {decode_error}"
+        logger.error(traceback.format_exc())
+        evidence_obj["error"] = "The sample evidence data is not valid UTF-8 JSON."
 
     return evidence_obj

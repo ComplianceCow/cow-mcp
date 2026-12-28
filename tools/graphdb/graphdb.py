@@ -38,7 +38,7 @@ async def fetch_unique_node_data_and_schema(question: str, ctx: Context | None =
         
         if isinstance(output, str) or  "error" in output:
             logger.error("fetch_unique_node_data_and_schema error: {}\n".format(output))
-            return UniqueNodeDataVO(error="Facing internal error")
+            return UniqueNodeDataVO(error=utils.error_message("fetch unique node data and schema", output))
         
         uniqueNodeDataVO = UniqueNodeDataVO(
             node_names=output["node_names"],
@@ -104,10 +104,10 @@ async def execute_cypher_query(query: str, ctx: Context | None = None) -> Cypher
         
         if isinstance(output, str) or  "error" in output:
             logger.error("\nexecute_cypher_query error: {}\n".format(output))
-            return CypherQueryVO(error="Facing internal error")
+            return CypherQueryVO(error=utils.error_message("run the Cypher query", output))
 
         return CypherQueryVO(result=output.get('result'))
     except Exception as e:
         logger.error(traceback.format_exc())
         logger.error("\nexecute_cypher_query error: {}\n".format(e))
-        return CypherQueryVO(error="Facing internal error")
+        return CypherQueryVO(error=utils.error_message("run the Cypher query", e))

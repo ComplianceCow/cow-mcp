@@ -1,4 +1,5 @@
 import asyncio
+import traceback
 import base64
 import json
 import re
@@ -307,13 +308,13 @@ async def get_evidence_data(
 
         if isinstance(output, str) or (isinstance(output, dict) and "error" in output):
             logger.error("get_sample_evidence_records fetch_evidence_records error: {}\n".format(output))
-            return {"error": "Facing internal error"}
+            return {"error": utils.error_message(f"fetch the data of evidence {target_evidence_id}", output)}
 
         if isinstance(output, dict) and output.get("Message") == "CANNOT_FIND_THE_FILE":
-            return {"error": "No data available to display"}
+            return {"error": f"Evidence {target_evidence_id} has no data file yet."}
 
         if not isinstance(output, dict) or "fileBytes" not in output:
-            return {"error": "No data available to display"}
+            return {"error": f"Evidence {target_evidence_id} has no records to display."}
 
         decoded_bytes = base64.b64decode(output["fileBytes"])
         decoded_string = decoded_bytes.decode('utf-8')
@@ -334,8 +335,9 @@ async def get_evidence_data(
         return {"items": sample_items}
 
     except Exception as e:
+        logger.error(traceback.format_exc())
         logger.error("get_evidence_data exception: {}\n".format(e))
-        return {"error": "Facing internal error"}
+        return {"error": utils.error_message(f"fetch the data of evidence {target_evidence_id}", e)}
 
 
 async def get_control_details_with_displayable_api(displayable: str, plan_id: Optional[str],plan_name:Optional[str], ctx: Optional[Context] = None) -> Union[Dict[str, Any], str]:
@@ -347,7 +349,7 @@ async def get_control_details_with_displayable_api(displayable: str, plan_id: Op
         plan_id = (plan_resp.get("items") or [{}])[0].get("id")
 
     if not plan_id:
-        return resp
+        return {"error": f"Assessment '{plan_name}' was not found."}
     
     url = f"{constants.URL_PLAN_CONTROLS}?fields=basic&plan_id={plan_id}&displayable={displayable}"
     logger.info(f"get_control_details_with_displayable_api: GET {url}")
